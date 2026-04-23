@@ -54,6 +54,7 @@ addopts = "--cov=src/metal_rabbit --cov-report=term-missing --strict-markers"
 markers = [
     "unit: Unit tests",
     "integration: Integration tests",
+    "e2e: End-to-end tests (requires RabbitMQ)",
 ]
 
 [tool.semantic_release]

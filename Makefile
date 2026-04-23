@@ -1,4 +1,4 @@
-.PHONY: help install dev test test-cov lint format fix build publish clean verify
+.PHONY: help install dev test test-cov test-e2e lint format fix build publish clean verify
 
 help:
 	@echo "Metal-Rabbit - Available Commands:"
@@ -7,6 +7,7 @@ help:
 	@echo "  make dev           - Install with dev dependencies"
 	@echo "  make test          - Run tests with pytest"
 	@echo "  make test-cov      - Run tests with coverage report"
+	@echo "  make test-e2e      - Run e2e tests (requires RabbitMQ via docker-compose)"
 	@echo "  make lint          - Run linting with ruff"
 	@echo "  make format        - Format code with black and isort"
 	@echo "  make fix           - Fix linting errors automatically"
@@ -23,10 +24,14 @@ dev:
 	poetry install --with dev
 
 test:
-	poetry run pytest -v tests/
+	poetry run pytest -v tests/ -m "not e2e"
 
 test-cov:
-	poetry run pytest -v tests/ --cov=src/metal_rabbit --cov-report=html --cov-report=term-missing
+	poetry run pytest -v tests/ -m "not e2e" --cov=src/metal_rabbit --cov-report=html --cov-report=term-missing
+
+test-e2e:
+	RABBITMQ_HOST=localhost RABBITMQ_USER=guest RABBITMQ_PASSWORD=guest \
+		poetry run pytest -v tests/e2e/ -m e2e
 
 lint:
 	@poetry run hard-lint-py lint src

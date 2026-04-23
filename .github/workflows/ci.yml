@@ -73,7 +73,7 @@ jobs:
         run: poetry install --with dev
 
       - name: Run tests
-        run: poetry run pytest -v tests/ --cov-report=xml
+        run: poetry run pytest -v tests/ -m "not e2e" --cov-report=xml
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4
@@ -81,10 +81,61 @@ jobs:
           files: ./coverage.xml
           fail_ci_if_error: false
 
+  e2e:
+    runs-on: ubuntu-latest
+    name: E2E Tests
+
+    services:
+      rabbitmq:
+        image: rabbitmq:4-management
+        ports:
+          - 5672:5672
+        env:
+          RABBITMQ_DEFAULT_USER: guest
+          RABBITMQ_DEFAULT_PASS: guest
+        options: >-
+          --health-cmd "rabbitmq-diagnostics ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: latest
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Cache Poetry dependencies
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: ${{ runner.os }}-poetry-3.14-${{ hashFiles('**/poetry.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-poetry-3.14-
+
+      - name: Install dependencies
+        run: poetry install --with dev
+
+      - name: Run e2e tests
+        env:
+          RABBITMQ_HOST: localhost
+          RABBITMQ_USER: guest
+          RABBITMQ_PASSWORD: guest
+        run: poetry run pytest -v tests/e2e/ -m e2e
+
   build:
     runs-on: ubuntu-latest
     name: Build
-    needs: [lint, test]
+    needs: [lint, test, e2e]
 
     steps:
       - uses: actions/checkout@v4

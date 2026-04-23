@@ -6,7 +6,6 @@ from metal_rabbit.client import RabbitMQClient, get_rabbitmq_client
 from metal_rabbit.producer import DirectProducerConfig
 from metal_rabbit.settings import RabbitMQSettings
 
-
 _TEST_PARAMS = pika.URLParameters("amqp://guest:guest@localhost:5672/%2F")
 
 
