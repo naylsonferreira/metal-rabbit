@@ -1,15 +1,15 @@
 from abc import ABC, abstractmethod
 from threading import Event, Thread
 
-from metal_rabbit.client import RabbitMQClient
-from metal_rabbit.producer import DirectProducerConfig
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.producer import MetalRabbitConfig
 
 
-class BaseConsumer(ABC):
-    config: DirectProducerConfig
+class MetalRabbitConsumer(ABC):
+    config: MetalRabbitConfig
     _thread_name: str = "consumer"
 
-    def __init__(self, client: RabbitMQClient):
+    def __init__(self, client: MetalRabbitClient):
         self.client = client
         self._stop_event = Event()
         self._thread: Thread | None = None
