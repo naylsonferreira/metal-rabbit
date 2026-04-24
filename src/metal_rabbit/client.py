@@ -1,5 +1,5 @@
 import json
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from threading import Condition, Event, Lock
 from typing import TYPE_CHECKING, Any
@@ -8,19 +8,19 @@ import pika
 from fastapi import Request
 from loguru import logger
 
-from metal_rabbit.settings import RabbitMQSettings
+from metal_rabbit.settings import MetalRabbitSettings
 
 if TYPE_CHECKING:
-    from metal_rabbit.producer import DirectProducerConfig
+    from metal_rabbit.producer import MetalRabbitConfig
 
 
-class RabbitMQClient:
+class MetalRabbitClient:
     def __init__(
         self,
-        settings: RabbitMQSettings | None = None,
+        settings: MetalRabbitSettings | None = None,
         parameters: pika.URLParameters | None = None,
     ):
-        resolved = settings or RabbitMQSettings()
+        resolved = settings or MetalRabbitSettings()
 
         if parameters is None:
             parameters = resolved.get_parameters()
@@ -42,6 +42,8 @@ class RabbitMQClient:
         self._active_connections = 0
         self._is_shutting_down = False
         self._declared_topologies: set[tuple[str, str, str, str, bool]] = set()
+        self._consumer_registry: list[tuple["MetalRabbitConfig", Callable, str]] = []
+        self._active_consumers: list[Any] = []
 
     def create_connection(self) -> pika.BlockingConnection:
         return pika.BlockingConnection(self._parameters)
@@ -113,13 +115,53 @@ class RabbitMQClient:
         with self.channel_session():
             return
 
+    def consumer(
+        self,
+        config: "MetalRabbitConfig",
+        *,
+        thread_name: str | None = None,
+    ) -> Callable[[Callable], Callable]:
+        def decorator(fn: Callable) -> Callable:
+            self._consumer_registry.append((config, fn, thread_name or fn.__name__))
+            return fn
+
+        return decorator
+
+    def start(self, app: Any = None) -> None:
+        from metal_rabbit.consumer import MetalRabbitConsumer
+
+        def _build(config: "MetalRabbitConfig", fn: Callable, name: str) -> MetalRabbitConsumer:
+            client = self
+
+            class _Consumer(MetalRabbitConsumer):
+                _thread_name = name
+
+                def _on_message(self, channel, method, properties, payload) -> None:
+                    try:
+                        fn(payload)
+                        client.ack_message(channel, method.delivery_tag)
+                    except Exception:
+                        logger.exception("Unhandled error in consumer {!r}", name)
+                        client.nack_message(channel, method.delivery_tag)
+
+            _Consumer.config = config
+            return _Consumer(client)
+
+        if app is not None:
+            app.state.rabbitmq_client = self
+        self.warm_up()
+        for args in self._consumer_registry:
+            c = _build(*args)
+            c.start()
+            self._active_consumers.append(c)
+
     def ping(self) -> None:
         with self.channel_session():
             return
 
     def ensure_direct_topology(
         self,
-        config: "DirectProducerConfig",
+        config: "MetalRabbitConfig",
         *,
         channel: pika.adapters.blocking_connection.BlockingChannel | None = None,
     ) -> None:
@@ -277,7 +319,7 @@ class RabbitMQClient:
     def consume(
         self,
         *,
-        config: "DirectProducerConfig",
+        config: "MetalRabbitConfig",
         on_message_callback,
         stop_event: Event,
         prefetch_count: int = 1,
@@ -323,6 +365,9 @@ class RabbitMQClient:
         channel.basic_nack(delivery_tag=delivery_tag, requeue=False)
 
     def close(self) -> None:
+        for consumer in self._active_consumers:
+            consumer.stop()
+        self._active_consumers.clear()
         with self._pool_condition:
             self._is_shutting_down = True
             while self._pool:
@@ -343,5 +388,5 @@ class RabbitMQClient:
         return json.dumps(message, default=str).encode("utf-8"), "application/json"
 
 
-def get_rabbitmq_client(request: Request) -> RabbitMQClient:
+def get_metal_rabbit_client(request: Request) -> MetalRabbitClient:
     return request.app.state.rabbitmq_client
