@@ -62,3 +62,6 @@ clean:
 
 verify:
 	poetry run python -c "from metal_rabbit.client import RabbitMQClient; from metal_rabbit.settings import RabbitMQSettings; print('metal-rabbit imported successfully')"
+
+run-example:
+	poetry run python example/main.py
