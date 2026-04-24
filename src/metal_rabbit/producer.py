@@ -1,23 +1,34 @@
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 import pika
 
-from metal_rabbit.client import RabbitMQClient
+from metal_rabbit.client import MetalRabbitClient
+
+
+class ExchangeType(str, Enum):
+    DIRECT = "direct"
+    FANOUT = "fanout"
+    TOPIC = "topic"
+    HEADERS = "headers"
 
 
 @dataclass(frozen=True)
-class DirectProducerConfig:
+class MetalRabbitConfig:
     exchange_name: str
     queue_name: str
     routing_key: str
-    exchange_type: str = "direct"
+    exchange_type: ExchangeType = ExchangeType.DIRECT
     durable: bool = True
     persistent: bool = True
 
 
-class DirectProducer:
-    def __init__(self, client: RabbitMQClient, config: DirectProducerConfig):
+DirectProducerConfig = MetalRabbitConfig
+
+
+class MetalRabbitProducer:
+    def __init__(self, client: MetalRabbitClient, config: MetalRabbitConfig):
         self.client = client
         self.config = config
 
@@ -40,3 +51,6 @@ class DirectProducer:
                 properties=properties,
                 mandatory=True,
             )
+
+
+DirectProducer = MetalRabbitProducer
