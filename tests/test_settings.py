@@ -1,18 +1,18 @@
-from metal_rabbit.settings import RabbitMQSettings
+from metal_rabbit.settings import MetalRabbitSettings
 
 
 def test_get_url_returns_none_when_host_missing():
-    settings = RabbitMQSettings(RABBITMQ_USER="guest", RABBITMQ_PASSWORD="guest")
+    settings = MetalRabbitSettings(RABBITMQ_USER="guest", RABBITMQ_PASSWORD="guest")
     assert settings.get_url() is None
 
 
 def test_get_url_returns_none_when_credentials_missing():
-    settings = RabbitMQSettings(RABBITMQ_HOST="localhost")
+    settings = MetalRabbitSettings(RABBITMQ_HOST="localhost")
     assert settings.get_url() is None
 
 
 def test_get_url_builds_amqp_url():
-    settings = RabbitMQSettings(
+    settings = MetalRabbitSettings(
         RABBITMQ_HOST="rabbit.local",
         RABBITMQ_PORT=5678,
         RABBITMQ_USER="guest",
@@ -23,7 +23,7 @@ def test_get_url_builds_amqp_url():
 
 
 def test_get_url_prepends_slash_to_vhost():
-    settings = RabbitMQSettings(
+    settings = MetalRabbitSettings(
         RABBITMQ_HOST="localhost",
         RABBITMQ_USER="guest",
         RABBITMQ_PASSWORD="guest",
@@ -33,7 +33,7 @@ def test_get_url_prepends_slash_to_vhost():
 
 
 def test_get_url_default_vhost():
-    settings = RabbitMQSettings(
+    settings = MetalRabbitSettings(
         RABBITMQ_HOST="localhost",
         RABBITMQ_USER="guest",
         RABBITMQ_PASSWORD="guest",
@@ -42,12 +42,12 @@ def test_get_url_default_vhost():
 
 
 def test_get_parameters_returns_none_when_incomplete():
-    settings = RabbitMQSettings()
+    settings = MetalRabbitSettings()
     assert settings.get_parameters() is None
 
 
 def test_get_parameters_sets_heartbeat_and_timeout():
-    settings = RabbitMQSettings(
+    settings = MetalRabbitSettings(
         RABBITMQ_HOST="localhost",
         RABBITMQ_USER="guest",
         RABBITMQ_PASSWORD="guest",

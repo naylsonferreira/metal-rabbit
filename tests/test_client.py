@@ -2,9 +2,9 @@ import pika
 import pytest
 from fastapi import FastAPI, Request
 
-from metal_rabbit.client import RabbitMQClient, get_rabbitmq_client
+from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
 from metal_rabbit.producer import DirectProducerConfig
-from metal_rabbit.settings import RabbitMQSettings
+from metal_rabbit.settings import MetalRabbitSettings
 
 _TEST_PARAMS = pika.URLParameters("amqp://guest:guest@localhost:5672/%2F")
 
@@ -67,7 +67,7 @@ def test_publish_declares_queue_and_serializes_json(monkeypatch):
     connection = StubConnection(channel)
     monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
 
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     client.publish(queue_name="tasks", message={"task_id": "1"})
 
     assert channel.declared == [("tasks", True)]
@@ -86,7 +86,7 @@ def test_dependency_returns_client_from_app_state():
     app.state.rabbitmq_client = client
     request = Request({"type": "http", "app": app, "headers": []})
 
-    assert get_rabbitmq_client(request) is client
+    assert get_metal_rabbit_client(request) is client
 
 
 def test_reuses_connection_from_pool(monkeypatch):
@@ -100,7 +100,7 @@ def test_reuses_connection_from_pool(monkeypatch):
 
     monkeypatch.setattr(pika, "BlockingConnection", build)
 
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     client.declare_queue("jobs")
     client.declare_queue("jobs")
 
@@ -114,10 +114,10 @@ def test_pool_exhaustion_raises(monkeypatch):
     connection = StubConnection(channel)
     monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
 
-    settings = RabbitMQSettings()
+    settings = MetalRabbitSettings()
     settings.RABBITMQ_POOL_SIZE = 1
     settings.RABBITMQ_POOL_ACQUIRE_TIMEOUT = 0
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     client._pool_size = 1
     client._pool_acquire_timeout = 0
 
@@ -132,7 +132,7 @@ def test_ensure_direct_topology_caches(monkeypatch):
     connection = StubConnection(channel)
     monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
 
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     config = DirectProducerConfig(
         exchange_name="inferences",
         queue_name="inferences_execute",
@@ -152,7 +152,7 @@ def test_declare_topology(monkeypatch):
     connection = StubConnection(channel)
     monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
 
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     client.declare_exchange(exchange_name="tasks", exchange_type="direct")
     client.declare_queue("tasks.execute")
     client.bind_queue(
@@ -171,7 +171,7 @@ def test_close_closes_idle_connections(monkeypatch):
     connection = StubConnection(channel)
     monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
 
-    client = RabbitMQClient(parameters=_TEST_PARAMS)
+    client = MetalRabbitClient(parameters=_TEST_PARAMS)
     client.declare_queue("jobs")
     client.close()
 

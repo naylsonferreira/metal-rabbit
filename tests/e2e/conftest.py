@@ -1,11 +1,11 @@
 import pytest
 
-from metal_rabbit.client import RabbitMQClient
-from metal_rabbit.settings import RabbitMQSettings
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.settings import MetalRabbitSettings
 
 
 @pytest.fixture(scope="session")
 def rabbitmq_client():
-    client = RabbitMQClient(settings=RabbitMQSettings())
+    client = MetalRabbitClient(settings=MetalRabbitSettings())
     yield client
     client.close()
