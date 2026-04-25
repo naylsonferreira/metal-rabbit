@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from metal_rabbit.producer import DirectProducer, DirectProducerConfig
+from metal_rabbit.producer import MetalRabbitConfig, MetalRabbitProducer
 
 
 @pytest.mark.e2e
@@ -35,7 +35,7 @@ async def test_publish_and_retrieve_message(rabbitmq_client):
 @pytest.mark.e2e
 async def test_ensure_direct_topology_is_idempotent(rabbitmq_client):
     name = f"e2e_{uuid.uuid4().hex}"
-    config = DirectProducerConfig(
+    config = MetalRabbitConfig(
         exchange_name=name,
         queue_name=f"{name}_q",
         routing_key=f"{name}_q",
@@ -47,12 +47,12 @@ async def test_ensure_direct_topology_is_idempotent(rabbitmq_client):
 @pytest.mark.e2e
 async def test_direct_producer_publish(rabbitmq_client):
     name = f"e2e_{uuid.uuid4().hex}"
-    config = DirectProducerConfig(
+    config = MetalRabbitConfig(
         exchange_name=name,
         queue_name=f"{name}_q",
         routing_key=f"{name}_q",
     )
-    producer = DirectProducer(client=rabbitmq_client, config=config)
+    producer = MetalRabbitProducer(client=rabbitmq_client, config=config)
     await producer.setup()
     await producer.publish({"order": "placed"})
 

@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from starlette.requests import Request
 
 from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
-from metal_rabbit.producer import DirectProducerConfig
+from metal_rabbit.producer import MetalRabbitConfig
 
 _TEST_URL = "amqp://guest:guest@localhost:5672/%2F"
 
@@ -51,11 +51,11 @@ def mock_connection(mock_channel):
 @pytest.fixture
 async def client(mock_connection, mock_channel):
     with patch("aio_pika.connect_robust", AsyncMock(return_value=mock_connection)):
-        c = MetalRabbitClient(url=_TEST_URL)
-        await c._ensure_started()
-        c._channel_pool = _make_pool(mock_channel)
-        yield c
-        await c.close()
+        rabbit_client = MetalRabbitClient(url=_TEST_URL)
+        await rabbit_client._ensure_started()
+        rabbit_client._channel_pool = _make_pool(mock_channel)
+        yield rabbit_client
+        await rabbit_client.close()
 
 
 async def test_publish_serializes_json_and_routes_to_default_exchange(client, mock_channel):
@@ -72,14 +72,14 @@ async def test_publish_serializes_json_and_routes_to_default_exchange(client, mo
 
 async def test_dependency_returns_client_from_app_state():
     app = FastAPI()
-    c = object()
-    app.state.rabbitmq_client = c
+    rabbit_client = object()
+    app.state.rabbitmq_client = rabbit_client
     request = Request({"type": "http", "app": app, "headers": []})
-    assert get_metal_rabbit_client(request) is c
+    assert get_metal_rabbit_client(request) is rabbit_client
 
 
 async def test_ensure_direct_topology_caches(client, mock_channel):
-    config = DirectProducerConfig(
+    config = MetalRabbitConfig(
         exchange_name="inferences",
         queue_name="inferences_execute",
         routing_key="inferences_execute",
@@ -93,9 +93,9 @@ async def test_ensure_direct_topology_caches(client, mock_channel):
 
 async def test_pool_exhaustion_raises():
     with patch("aio_pika.connect_robust", AsyncMock(return_value=AsyncMock())):
-        c = MetalRabbitClient(url=_TEST_URL)
-        await c._ensure_started()
-        c._channel_pool_size = 1
+        rabbit_client = MetalRabbitClient(url=_TEST_URL)
+        await rabbit_client._ensure_started()
+        rabbit_client._channel_pool_size = 1
 
         exhausted_pool = MagicMock()
         ctx = MagicMock()
@@ -103,13 +103,13 @@ async def test_pool_exhaustion_raises():
         ctx.__aexit__ = AsyncMock(return_value=False)
         exhausted_pool.acquire = MagicMock(return_value=ctx)
         exhausted_pool.close = AsyncMock()
-        c._channel_pool = exhausted_pool
+        rabbit_client._channel_pool = exhausted_pool
 
         with pytest.raises(asyncio.TimeoutError):
-            async with c.channel_session():
+            async with rabbit_client.channel_session():
                 pass
 
-        await c.close()
+        await rabbit_client.close()
 
 
 async def test_declare_topology(client, mock_channel):

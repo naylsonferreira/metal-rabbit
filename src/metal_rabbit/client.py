@@ -75,11 +75,11 @@ class MetalRabbitClient:
         self,
         config: "MetalRabbitConfig",
         *,
-        thread_name: str | None = None,
+        task_name: str | None = None,
     ) -> Callable[[Callable], Callable]:
-        def decorator(fn: Callable) -> Callable:
-            self._consumer_registry.append((config, fn, thread_name or fn.__name__))
-            return fn
+        def decorator(handler: Callable) -> Callable:
+            self._consumer_registry.append((config, handler, task_name or handler.__name__))
+            return handler
 
         return decorator
 
@@ -87,25 +87,25 @@ class MetalRabbitClient:
         await self._ensure_started()
         if app is not None:
             app.state.rabbitmq_client = self
-        for args in self._consumer_registry:
+        for config, handler, task_name in self._consumer_registry:
             task = asyncio.create_task(
-                self._run_consumer(*args),
-                name=args[2],
+                self._run_consumer(config, handler, task_name),
+                name=task_name,
             )
             self._active_tasks.append(task)
 
     async def _run_consumer(
         self,
         config: "MetalRabbitConfig",
-        fn: Callable,
+        handler: Callable,
         name: str,
     ) -> None:
-        async def _handler(message: AbstractIncomingMessage, payload: dict) -> None:
-            result = fn(payload)
+        async def _dispatch(_message: AbstractIncomingMessage, payload: dict) -> None:
+            result = handler(payload)
             if asyncio.iscoroutine(result):
                 await result
 
-        await self.consume(config=config, on_message_callback=_handler, name=name)
+        await self.consume(config=config, on_message_callback=_dispatch, name=name)
 
     async def ensure_direct_topology(
         self,
@@ -129,8 +129,8 @@ class MetalRabbitClient:
             if channel is not None:
                 await self._declare_on_channel(channel, config)
             else:
-                async with self.channel_session() as ch:
-                    await self._declare_on_channel(ch, config)
+                async with self.channel_session() as topology_channel:
+                    await self._declare_on_channel(topology_channel, config)
 
             self._declared_topologies.add(topology_key)
 
@@ -206,8 +206,8 @@ class MetalRabbitClient:
                     mandatory=True,
                 )
             else:
-                exch = await channel.get_exchange(exchange)
-                await exch.publish(
+                exchange_obj = await channel.get_exchange(exchange)
+                await exchange_obj.publish(
                     aio_message,
                     routing_key=routing_key or queue_name,
                     mandatory=True,

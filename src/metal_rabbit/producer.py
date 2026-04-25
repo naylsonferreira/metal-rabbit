@@ -24,9 +24,6 @@ class MetalRabbitConfig:
     persistent: bool = True
 
 
-DirectProducerConfig = MetalRabbitConfig
-
-
 class MetalRabbitProducer:
     def __init__(self, client: MetalRabbitClient, config: MetalRabbitConfig):
         self.client = client
@@ -55,6 +52,3 @@ class MetalRabbitProducer:
                 routing_key=self.config.routing_key,
                 mandatory=True,
             )
-
-
-DirectProducer = MetalRabbitProducer
