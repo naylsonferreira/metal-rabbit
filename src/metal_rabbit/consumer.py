@@ -1,5 +1,7 @@
+import asyncio
 from abc import ABC, abstractmethod
-from threading import Event, Thread
+
+import aio_pika
 
 from metal_rabbit.client import MetalRabbitClient
 from metal_rabbit.producer import MetalRabbitConfig
@@ -7,40 +9,34 @@ from metal_rabbit.producer import MetalRabbitConfig
 
 class MetalRabbitConsumer(ABC):
     config: MetalRabbitConfig
-    _thread_name: str = "consumer"
+    _task_name: str = "consumer"
 
     def __init__(self, client: MetalRabbitClient):
         self.client = client
-        self._stop_event = Event()
-        self._thread: Thread | None = None
+        self._task: asyncio.Task | None = None
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return self._task is not None and not self._task.done()
 
-    def start(self) -> None:
+    async def start(self) -> None:
         if self.is_running:
             return
-        self.client.ensure_direct_topology(self.config)
-        self._stop_event.clear()
-        self._thread = Thread(
-            target=self.client.consume,
-            kwargs={
-                "config": self.config,
-                "on_message_callback": self._on_message,
-                "stop_event": self._stop_event,
-                "prefetch_count": 1,
-            },
-            name=self._thread_name,
-            daemon=True,
+        await self.client.ensure_direct_topology(self.config)
+        self._task = asyncio.create_task(
+            self.client.consume(
+                config=self.config,
+                on_message_callback=self._on_message,
+                name=self._task_name,
+            ),
+            name=self._task_name,
         )
-        self._thread.start()
 
-    def stop(self) -> None:
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
-            self._thread = None
+    async def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
 
     @abstractmethod
-    def _on_message(self, channel, method, properties, payload: dict) -> None: ...
+    async def _on_message(self, message: aio_pika.IncomingMessage, payload: dict) -> None: ...

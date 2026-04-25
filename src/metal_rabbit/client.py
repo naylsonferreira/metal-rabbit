@@ -1,10 +1,12 @@
+import asyncio
 import json
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from threading import Condition, Event, Lock
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-import pika
+import aio_pika
+from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
+from aio_pika.pool import Pool
 from fastapi import Request
 from loguru import logger
 
@@ -18,101 +20,55 @@ class MetalRabbitClient:
     def __init__(
         self,
         settings: MetalRabbitSettings | None = None,
-        parameters: pika.URLParameters | None = None,
+        url: str | None = None,
     ):
         resolved = settings or MetalRabbitSettings()
 
-        if parameters is None:
-            parameters = resolved.get_parameters()
-            if parameters is None:
-                raise RuntimeError(
-                    "RabbitMQ initialization failed: "
-                    "RABBITMQ_HOST, RABBITMQ_USER and RABBITMQ_PASSWORD must be set"
-                )
-        else:
-            parameters.heartbeat = resolved.RABBITMQ_HEARTBEAT
-            parameters.blocked_connection_timeout = resolved.RABBITMQ_BLOCKED_CONNECTION_TIMEOUT
-
-        self._parameters = parameters
-        self._pool_size = resolved.RABBITMQ_POOL_SIZE
-        self._pool_acquire_timeout = resolved.RABBITMQ_POOL_ACQUIRE_TIMEOUT
-        self._pool: list[pika.BlockingConnection] = []
-        self._pool_lock = Lock()
-        self._pool_condition = Condition(self._pool_lock)
-        self._active_connections = 0
-        self._is_shutting_down = False
-        self._declared_topologies: set[tuple[str, str, str, str, bool]] = set()
-        self._consumer_registry: list[tuple["MetalRabbitConfig", Callable, str]] = []
-        self._active_consumers: list[Any] = []
-
-    def create_connection(self) -> pika.BlockingConnection:
-        return pika.BlockingConnection(self._parameters)
-
-    def _acquire_connection(self) -> pika.BlockingConnection:
-        with self._pool_condition:
-            if self._is_shutting_down:
-                raise RuntimeError("RabbitMQ client is shutting down")
-
-            while True:
-                while self._pool:
-                    connection = self._pool.pop()
-                    if connection.is_open:
-                        self._active_connections += 1
-                        return connection
-
-                if self._active_connections < self._pool_size:
-                    self._active_connections += 1
-                    break
-
-                available = self._pool_condition.wait(timeout=self._pool_acquire_timeout)
-                if not available:
-                    raise RuntimeError("RabbitMQ connection pool exhausted")
-
-        try:
-            return self.create_connection()
-        except Exception:
-            with self._pool_condition:
-                self._active_connections -= 1
-                self._pool_condition.notify()
-            raise
-
-    def _release_connection(self, connection: pika.BlockingConnection) -> None:
-        with self._pool_condition:
-            self._active_connections -= 1
-
-            should_recycle = (
-                not self._is_shutting_down
-                and connection.is_open
-                and len(self._pool) < self._pool_size
+        self._url = url or resolved.get_url()
+        if self._url is None:
+            raise RuntimeError(
+                "RabbitMQ initialization failed: "
+                "RABBITMQ_HOST, RABBITMQ_USER and RABBITMQ_PASSWORD must be set"
             )
 
-            if should_recycle:
-                self._pool.append(connection)
-            else:
-                if connection.is_open:
-                    connection.close()
+        self._channel_pool_size = resolved.RABBITMQ_CHANNEL_POOL_SIZE
+        self._pool_acquire_timeout = resolved.RABBITMQ_POOL_ACQUIRE_TIMEOUT
 
-            self._pool_condition.notify()
+        self._connection: AbstractRobustConnection | None = None
+        self._channel_pool: Pool[AbstractChannel] | None = None
+        self._topology_lock: asyncio.Lock | None = None
 
-    @contextmanager
-    def channel_session(
-        self,
-        *,
-        confirm_delivery: bool = False,
-    ) -> Generator[pika.adapters.blocking_connection.BlockingChannel, None, None]:
-        connection = self._acquire_connection()
-        channel = connection.channel()
-        try:
-            if confirm_delivery:
-                channel.confirm_delivery()
+        self._declared_topologies: set[tuple[str, str, str, str, bool]] = set()
+        self._consumer_registry: list[tuple["MetalRabbitConfig", Callable, str]] = []
+        self._active_tasks: list[asyncio.Task] = []
+
+    async def _ensure_started(self) -> None:
+        if self._connection is not None:
+            return
+
+        self._connection = await aio_pika.connect_robust(self._url)
+        self._topology_lock = asyncio.Lock()
+
+        connection = self._connection
+
+        async def _get_channel() -> AbstractChannel:
+            return await connection.channel()
+
+        self._channel_pool = Pool(_get_channel, max_size=self._channel_pool_size)
+
+    @asynccontextmanager
+    async def channel_session(self) -> AsyncGenerator[AbstractChannel, None]:
+        await self._ensure_started()
+        assert self._channel_pool is not None
+        async with self._channel_pool.acquire() as channel:
             yield channel
-        finally:
-            if channel.is_open:
-                channel.close()
-            self._release_connection(connection)
 
-    def warm_up(self) -> None:
-        with self.channel_session():
+    async def warm_up(self) -> None:
+        async with self.channel_session():
+            return
+
+    async def ping(self) -> None:
+        async with self.channel_session():
             return
 
     def consumer(
@@ -127,167 +83,101 @@ class MetalRabbitClient:
 
         return decorator
 
-    def start(self, app: Any = None) -> None:
-        from metal_rabbit.consumer import MetalRabbitConsumer
-
-        def _build(config: "MetalRabbitConfig", fn: Callable, name: str) -> MetalRabbitConsumer:
-            client = self
-
-            class _Consumer(MetalRabbitConsumer):
-                _thread_name = name
-
-                def _on_message(self, channel, method, properties, payload) -> None:
-                    try:
-                        fn(payload)
-                        client.ack_message(channel, method.delivery_tag)
-                    except Exception:
-                        logger.exception("Unhandled error in consumer {!r}", name)
-                        client.nack_message(channel, method.delivery_tag)
-
-            _Consumer.config = config
-            return _Consumer(client)
-
+    async def start(self, app: Any = None) -> None:
+        await self._ensure_started()
         if app is not None:
             app.state.rabbitmq_client = self
-        self.warm_up()
         for args in self._consumer_registry:
-            c = _build(*args)
-            c.start()
-            self._active_consumers.append(c)
+            task = asyncio.create_task(
+                self._run_consumer(*args),
+                name=args[2],
+            )
+            self._active_tasks.append(task)
 
-    def ping(self) -> None:
-        with self.channel_session():
-            return
+    async def _run_consumer(
+        self,
+        config: "MetalRabbitConfig",
+        fn: Callable,
+        name: str,
+    ) -> None:
+        async def _handler(message: AbstractIncomingMessage, payload: dict) -> None:
+            result = fn(payload)
+            if asyncio.iscoroutine(result):
+                await result
 
-    def ensure_direct_topology(
+        await self.consume(config=config, on_message_callback=_handler, name=name)
+
+    async def ensure_direct_topology(
         self,
         config: "MetalRabbitConfig",
         *,
-        channel: pika.adapters.blocking_connection.BlockingChannel | None = None,
+        channel: AbstractChannel | None = None,
     ) -> None:
         topology_key = (
             config.exchange_name,
-            config.exchange_type,
+            str(config.exchange_type.value),
             config.queue_name,
             config.routing_key,
             config.durable,
         )
 
-        with self._pool_lock:
+        assert self._topology_lock is not None
+        async with self._topology_lock:
             if topology_key in self._declared_topologies:
                 return
 
-        if channel is not None:
-            self._declare_exchange_on_channel(
-                channel,
-                exchange_name=config.exchange_name,
-                exchange_type=config.exchange_type,
-                durable=config.durable,
-            )
-            self._declare_queue_on_channel(
-                channel, queue_name=config.queue_name, durable=config.durable
-            )
-            self._bind_queue_on_channel(
-                channel,
-                queue_name=config.queue_name,
-                exchange_name=config.exchange_name,
-                routing_key=config.routing_key,
-            )
-        else:
-            with self.channel_session() as topology_channel:
-                self._declare_exchange_on_channel(
-                    topology_channel,
-                    exchange_name=config.exchange_name,
-                    exchange_type=config.exchange_type,
-                    durable=config.durable,
-                )
-                self._declare_queue_on_channel(
-                    topology_channel,
-                    queue_name=config.queue_name,
-                    durable=config.durable,
-                )
-                self._bind_queue_on_channel(
-                    topology_channel,
-                    queue_name=config.queue_name,
-                    exchange_name=config.exchange_name,
-                    routing_key=config.routing_key,
-                )
+            if channel is not None:
+                await self._declare_on_channel(channel, config)
+            else:
+                async with self.channel_session() as ch:
+                    await self._declare_on_channel(ch, config)
 
-        with self._pool_lock:
             self._declared_topologies.add(topology_key)
 
-    def _declare_exchange_on_channel(
+    async def _declare_on_channel(
         self,
-        channel: pika.adapters.blocking_connection.BlockingChannel,
-        *,
-        exchange_name: str,
-        exchange_type: str = "direct",
-        durable: bool = True,
+        channel: AbstractChannel,
+        config: "MetalRabbitConfig",
     ) -> None:
-        channel.exchange_declare(
-            exchange=exchange_name,
-            exchange_type=exchange_type,
-            durable=durable,
+        await channel.declare_exchange(
+            config.exchange_name,
+            type=aio_pika.ExchangeType(config.exchange_type.value),
+            durable=config.durable,
         )
+        await channel.declare_queue(config.queue_name, durable=config.durable)
+        queue = await channel.get_queue(config.queue_name)
+        await queue.bind(config.exchange_name, routing_key=config.routing_key)
 
-    def _declare_queue_on_channel(
-        self,
-        channel: pika.adapters.blocking_connection.BlockingChannel,
-        *,
-        queue_name: str,
-        durable: bool = True,
-    ) -> None:
-        channel.queue_declare(queue=queue_name, durable=durable)
-
-    def _bind_queue_on_channel(
-        self,
-        channel: pika.adapters.blocking_connection.BlockingChannel,
-        *,
-        queue_name: str,
-        exchange_name: str,
-        routing_key: str,
-    ) -> None:
-        channel.queue_bind(
-            queue=queue_name,
-            exchange=exchange_name,
-            routing_key=routing_key,
-        )
-
-    def declare_exchange(
+    async def declare_exchange(
         self,
         *,
         exchange_name: str,
         exchange_type: str = "direct",
         durable: bool = True,
     ) -> None:
-        with self.channel_session() as channel:
-            self._declare_exchange_on_channel(
-                channel,
-                exchange_name=exchange_name,
-                exchange_type=exchange_type,
+        async with self.channel_session() as channel:
+            await channel.declare_exchange(
+                exchange_name,
+                type=aio_pika.ExchangeType(exchange_type),
                 durable=durable,
             )
 
-    def declare_queue(self, queue_name: str, *, durable: bool = True) -> None:
-        with self.channel_session() as channel:
-            self._declare_queue_on_channel(channel, queue_name=queue_name, durable=durable)
+    async def declare_queue(self, queue_name: str, *, durable: bool = True) -> None:
+        async with self.channel_session() as channel:
+            await channel.declare_queue(queue_name, durable=durable)
 
-    def bind_queue(
+    async def bind_queue(
         self,
         *,
         queue_name: str,
         exchange_name: str,
         routing_key: str,
     ) -> None:
-        with self.channel_session() as channel:
-            self._bind_queue_on_channel(
-                channel,
-                queue_name=queue_name,
-                exchange_name=exchange_name,
-                routing_key=routing_key,
-            )
+        async with self.channel_session() as channel:
+            queue = await channel.get_queue(queue_name)
+            await queue.bind(exchange_name, routing_key=routing_key)
 
-    def publish(
+    async def publish(
         self,
         *,
         queue_name: str,
@@ -298,87 +188,87 @@ class MetalRabbitClient:
         persistent: bool = True,
     ) -> None:
         body, content_type = self._serialize_message(message)
-
-        if exchange == "":
-            self.declare_queue(queue_name, durable=durable)
-
-        properties = pika.BasicProperties(
+        delivery_mode = (
+            aio_pika.DeliveryMode.PERSISTENT if persistent else aio_pika.DeliveryMode.NOT_PERSISTENT
+        )
+        aio_message = aio_pika.Message(
+            body=body,
             content_type=content_type,
-            delivery_mode=2 if persistent else 1,
+            delivery_mode=delivery_mode,
         )
 
-        with self.channel_session(confirm_delivery=True) as channel:
-            channel.basic_publish(
-                exchange=exchange,
-                routing_key=routing_key or queue_name,
-                body=body,
-                properties=properties,
-                mandatory=True,
-            )
+        async with self.channel_session() as channel:
+            if exchange == "":
+                await channel.declare_queue(queue_name, durable=durable)
+                await channel.default_exchange.publish(
+                    aio_message,
+                    routing_key=routing_key or queue_name,
+                    mandatory=True,
+                )
+            else:
+                exch = await channel.get_exchange(exchange)
+                await exch.publish(
+                    aio_message,
+                    routing_key=routing_key or queue_name,
+                    mandatory=True,
+                )
 
-    def consume(
+    async def consume(
         self,
         *,
         config: "MetalRabbitConfig",
-        on_message_callback,
-        stop_event: Event,
-        prefetch_count: int = 1,
+        on_message_callback: Callable,
+        name: str = "consumer",
     ) -> None:
-        connection = self.create_connection()
-        channel = connection.channel()
+        await self._ensure_started()
+        assert self._connection is not None
+
+        channel = await self._connection.channel()
+        await channel.set_qos(prefetch_count=1)
+        await self.ensure_direct_topology(config, channel=channel)
+
+        queue = await channel.get_queue(config.queue_name)
+
         try:
-            self.ensure_direct_topology(config, channel=channel)
-            channel.basic_qos(prefetch_count=prefetch_count)
-
-            def _decode_and_dispatch(ch, method, properties, body: bytes) -> None:
-                try:
-                    payload = json.loads(body.decode("utf-8"))
-                except json.JSONDecodeError, UnicodeDecodeError:
-                    logger.warning(
-                        "Received non-JSON message on queue={}, discarding",
-                        config.queue_name,
-                    )
-                    self.nack_message(ch, method.delivery_tag)
-                    return
-                on_message_callback(ch, method, properties, payload)
-
-            channel.basic_consume(
-                queue=config.queue_name,
-                on_message_callback=_decode_and_dispatch,
-                auto_ack=False,
-            )
-
-            while not stop_event.is_set() and connection.is_open:
-                connection.process_data_events(time_limit=1)
+            async with queue.iterator() as queue_iter:
+                async for message in queue_iter:
+                    async with message.process(requeue=False):
+                        try:
+                            payload = json.loads(message.body.decode("utf-8"))
+                        except json.JSONDecodeError, UnicodeDecodeError:
+                            logger.warning(
+                                "Received non-JSON message on queue={}, discarding",
+                                config.queue_name,
+                            )
+                            continue
+                        try:
+                            await on_message_callback(message, payload)
+                        except Exception:
+                            logger.exception("Unhandled error in consumer {!r}", name)
+                            raise
         finally:
-            if channel.is_open:
-                channel.close()
-            if connection.is_open:
-                connection.close()
+            if not channel.is_closed:
+                await channel.close()
+
+    async def close(self) -> None:
+        for task in self._active_tasks:
+            task.cancel()
+        if self._active_tasks:
+            await asyncio.gather(*self._active_tasks, return_exceptions=True)
+        self._active_tasks.clear()
+
+        if self._channel_pool is not None:
+            await self._channel_pool.close()
+        if self._connection is not None:
+            await self._connection.close()
+
+        self._declared_topologies.clear()
+        self._connection = None
+        self._channel_pool = None
+        self._topology_lock = None
 
     @staticmethod
-    def ack_message(channel, delivery_tag: int) -> None:
-        channel.basic_ack(delivery_tag=delivery_tag)
-
-    @staticmethod
-    def nack_message(channel, delivery_tag: int) -> None:
-        channel.basic_nack(delivery_tag=delivery_tag, requeue=False)
-
-    def close(self) -> None:
-        for consumer in self._active_consumers:
-            consumer.stop()
-        self._active_consumers.clear()
-        with self._pool_condition:
-            self._is_shutting_down = True
-            while self._pool:
-                connection = self._pool.pop()
-                if connection.is_open:
-                    connection.close()
-            self._declared_topologies.clear()
-            self._pool_condition.notify_all()
-
     def _serialize_message(
-        self,
         message: dict[str, Any] | list[Any] | str | bytes,
     ) -> tuple[bytes, str]:
         if isinstance(message, bytes):
