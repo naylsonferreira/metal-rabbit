@@ -7,6 +7,6 @@ from metal_rabbit.settings import MetalRabbitSettings
 @pytest_asyncio.fixture
 async def rabbitmq_client():
     client = MetalRabbitClient(settings=MetalRabbitSettings())
-    await client._ensure_started()
+    await client.start()
     yield client
     await client.close()

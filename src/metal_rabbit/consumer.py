@@ -12,6 +12,8 @@ class MetalRabbitConsumer(ABC):
     _task_name: str = "consumer"
 
     def __init__(self, client: MetalRabbitClient):
+        if not hasattr(self, "config"):
+            raise TypeError(f"{type(self).__name__} must define a `config` class attribute")
         self.client = client
         self._task: asyncio.Task | None = None
 
