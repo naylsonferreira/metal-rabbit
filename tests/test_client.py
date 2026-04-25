@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aio_pika
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 from starlette.requests import Request
 
 from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
-from metal_rabbit.producer import MetalRabbitConfig
+from metal_rabbit.producer import ExchangeType, MetalRabbitConfig
 
 _TEST_URL = "amqp://guest:guest@localhost:5672/%2F"
 
@@ -78,6 +79,32 @@ async def test_dependency_returns_client_from_app_state():
     assert get_metal_rabbit_client(request) is rabbit_client
 
 
+@pytest.mark.parametrize("field", ["exchange_name", "queue_name", "routing_key"])
+def test_config_rejects_empty_field(field):
+    with pytest.raises(ValidationError):
+        MetalRabbitConfig(
+            **{"exchange_name": "x", "queue_name": "x", "routing_key": "x", field: ""}
+        )
+
+
+@pytest.mark.parametrize("field", ["exchange_name", "queue_name", "routing_key"])
+def test_config_rejects_blank_field(field):
+    with pytest.raises(ValidationError):
+        MetalRabbitConfig(
+            **{"exchange_name": "x", "queue_name": "x", "routing_key": "x", field: "   "}
+        )
+
+
+def test_config_accepts_string_exchange_type():
+    config = MetalRabbitConfig(
+        exchange_name="events",
+        queue_name="events.q",
+        routing_key="events.q",
+        exchange_type="topic",
+    )
+    assert config.exchange_type is ExchangeType.TOPIC
+
+
 async def test_ensure_direct_topology_caches(client, mock_channel):
     config = MetalRabbitConfig(
         exchange_name="inferences",
@@ -120,6 +147,54 @@ async def test_declare_topology(client, mock_channel):
         "tasks", type=aio_pika.ExchangeType.DIRECT, durable=True
     )
     mock_channel.declare_queue.assert_awaited_once_with("tasks.execute", durable=True)
+
+
+async def test_consume_discards_non_json_message_and_continues(client, mock_channel):
+    config = MetalRabbitConfig(
+        exchange_name="test_exchange",
+        queue_name="test_queue",
+        routing_key="test_queue",
+    )
+
+    def _make_message(body: bytes) -> AsyncMock:
+        process_ctx = MagicMock()
+        process_ctx.__aenter__ = AsyncMock(return_value=None)
+        process_ctx.__aexit__ = AsyncMock(return_value=False)
+        msg = AsyncMock()
+        msg.body = body
+        msg.process = MagicMock(return_value=process_ctx)
+        return msg
+
+    bad_message = _make_message(b"not-valid-json")
+    valid_message = _make_message(b'{"order": "placed"}')
+
+    async def message_sequence():
+        yield bad_message
+        yield valid_message
+
+    queue_iterator_ctx = MagicMock()
+    queue_iterator_ctx.__aenter__ = AsyncMock(return_value=message_sequence())
+    queue_iterator_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    mock_queue = AsyncMock()
+    mock_queue.bind = AsyncMock()
+    mock_queue.iterator = MagicMock(return_value=queue_iterator_ctx)
+    mock_channel.get_queue = AsyncMock(return_value=mock_queue)
+    mock_channel.set_qos = AsyncMock()
+
+    received_payloads = []
+
+    async def handler(_message, payload):
+        received_payloads.append(payload)
+
+    with patch("metal_rabbit.client.logger") as mock_logger:
+        await client.consume(config=config, on_message_callback=handler)
+
+    mock_logger.warning.assert_called_once_with(
+        "Received non-JSON message on queue={}, discarding",
+        config.queue_name,
+    )
+    assert received_payloads == [{"order": "placed"}]
 
 
 async def test_close_cancels_active_tasks(client):
