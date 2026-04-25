@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 import aio_pika
 from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
 from aio_pika.pool import Pool
-from fastapi import Request
 from loguru import logger
 
 from metal_rabbit.settings import MetalRabbitSettings
@@ -276,7 +275,3 @@ class MetalRabbitClient:
         if isinstance(message, str):
             return message.encode("utf-8"), "text/plain"
         return json.dumps(message, default=str).encode("utf-8"), "application/json"
-
-
-def get_metal_rabbit_client(request: Request) -> MetalRabbitClient:
-    return request.app.state.rabbitmq_client
