@@ -1,6 +1,20 @@
 # CHANGELOG
 
 
+## v0.3.1 (2026-04-25)
+
+### Fixes
+
+* fix: regenerate poetry.lock and fix cross-platform CI
+
+poetry.lock was out of sync after adding fastapi to dev deps and optional extras.
+Replaces snok/install-poetry with pipx install poetry in multiplatform workflow
+to fix PATH setup on Windows. Excludes e2e tests (require RabbitMQ) from the
+cross-platform matrix job.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`65645cf`](https://github.com/naylsonferreira/metal-rabbit/commit/65645cf43b5be47c449ad8645f321cf7e3fb285b))
+
+
 ## v0.3.0 (2026-04-25)
 
 ### Documentation
