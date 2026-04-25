@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,7 +12,7 @@ class MetalRabbitSettings(BaseSettings):
     RABBITMQ_HOST: str | None = None
     RABBITMQ_PORT: int = 5672
     RABBITMQ_USER: str | None = None
-    RABBITMQ_PASSWORD: str | None = None
+    RABBITMQ_PASSWORD: SecretStr | None = None
     RABBITMQ_VHOST: str = "/"
     RABBITMQ_HEARTBEAT: int = 600
     RABBITMQ_BLOCKED_CONNECTION_TIMEOUT: int = 300
@@ -19,7 +20,11 @@ class MetalRabbitSettings(BaseSettings):
     RABBITMQ_POOL_ACQUIRE_TIMEOUT: int = 5
 
     def get_url(self) -> str | None:
-        if not all([self.RABBITMQ_HOST, self.RABBITMQ_USER, self.RABBITMQ_PASSWORD]):
+        if (
+            self.RABBITMQ_HOST is None
+            or self.RABBITMQ_USER is None
+            or self.RABBITMQ_PASSWORD is None
+        ):
             return None
 
         vhost = self.RABBITMQ_VHOST.strip() or "/"
@@ -27,7 +32,7 @@ class MetalRabbitSettings(BaseSettings):
             vhost = f"/{vhost}"
 
         return (
-            f"amqp://{self.RABBITMQ_USER}:{self.RABBITMQ_PASSWORD}@"
+            f"amqp://{self.RABBITMQ_USER}:{self.RABBITMQ_PASSWORD.get_secret_value()}@"
             f"{self.RABBITMQ_HOST}:{self.RABBITMQ_PORT}{vhost}"
             f"?heartbeat={self.RABBITMQ_HEARTBEAT}"
             f"&blocked_connection_timeout={self.RABBITMQ_BLOCKED_CONNECTION_TIMEOUT}"
