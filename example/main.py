@@ -9,7 +9,7 @@ from metal_rabbit.producer import MetalRabbitConfig
 from metal_rabbit.settings import MetalRabbitSettings
 
 settings = MetalRabbitSettings()
-client = MetalRabbitClient(settings)
+client = MetalRabbitClient(settings=settings)
 
 TASK_CONFIG = MetalRabbitConfig(
     exchange_name="tasks",
@@ -19,15 +19,15 @@ TASK_CONFIG = MetalRabbitConfig(
 
 
 @client.consumer(TASK_CONFIG)
-def handle_task(payload: dict) -> None:
+async def handle_task(payload: dict) -> None:
     print(f"[task-consumer] received: {payload}")
 
 
 @asynccontextmanager
 async def lifespan(api: FastAPI):
-    client.start(api)
+    await client.start(api)
     yield
-    client.close()
+    await client.close()
 
 
 api = FastAPI(lifespan=lifespan)
@@ -42,15 +42,17 @@ api.add_middleware(
 
 
 @api.get("/healthcheck", status_code=200)
-def healthcheck(client: MetalRabbitClient = Depends(get_metal_rabbit_client)) -> dict[str, str]:
-    client.ping()
+async def healthcheck(
+    c: MetalRabbitClient = Depends(get_metal_rabbit_client),
+) -> dict[str, str]:
+    await c.ping()
     return {"message": "OK"}
 
 
 @api.post("/tasks", status_code=202)
-def publish_task(
+async def publish_task(
     body: dict[str, Any],
-    client: MetalRabbitClient = Depends(get_metal_rabbit_client),
+    c: MetalRabbitClient = Depends(get_metal_rabbit_client),
 ) -> dict[str, str]:
-    client.publish(queue_name=TASK_CONFIG.queue_name, message=body)
+    await c.publish(queue_name=TASK_CONFIG.queue_name, message=body)
     return {"message": "queued"}
