@@ -1,6 +1,60 @@
 # CHANGELOG
 
 
+## v0.2.0 (2026-04-25)
+
+### Documentation
+
+* docs: update README to reflect async API and Pydantic model
+
+Fixes all sync call examples to use await, corrects config table entry from
+RABBITMQ_POOL_SIZE to RABBITMQ_CHANNEL_POOL_SIZE, describes MetalRabbitConfig
+as Pydantic model with validation, and updates consumer signature to aio_pika.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`9af516e`](https://github.com/naylsonferreira/metal-rabbit/commit/9af516ed2ba8a08e481c41ee9cf1fb9439ff6661))
+
+### Features
+
+* feat: convert MetalRabbitConfig to Pydantic BaseModel with field validation
+
+Replaces frozen dataclass with Pydantic BaseModel (ConfigDict frozen=True).
+Adds field_validator rejecting empty or blank exchange_name, queue_name, and routing_key.
+Adds pydantic as an explicit project dependency.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`2585c27`](https://github.com/naylsonferreira/metal-rabbit/commit/2585c2710e6e8947f43cf17c39c03b2628367490))
+
+### Fixes
+
+* fix: replace single-letter variable c with rabbit_client in route handlers
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`8ccaeef`](https://github.com/naylsonferreira/metal-rabbit/commit/8ccaeefecba154441380a8cfd0497beb2e470b59))
+
+### Refactoring
+
+* refactor: use semantic names throughout codebase
+
+- Rename thread_name → task_name in consumer decorator (no more threads)
+- Rename fn → handler, _handler → _dispatch in _run_consumer
+- Mark unused message param as _message in _dispatch
+- Destructure consumer_registry tuples instead of using args[2]
+- Rename ch → topology_channel, exch → exchange_obj
+- Remove DirectProducerConfig and DirectProducer aliases from producer
+- Update tests to use MetalRabbitConfig and MetalRabbitProducer directly
+- Replace single-letter variable c → rabbit_client in tests
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`e360c88`](https://github.com/naylsonferreira/metal-rabbit/commit/e360c88304460ddedb2ddb6a3af563612dcc0cea))
+
+### Testing
+
+* test: add Pydantic validation and non-JSON message handling tests
+
+Adds parametrized tests for empty and blank field rejection in MetalRabbitConfig.
+Adds test for string exchange_type coercion to ExchangeType enum.
+Adds test verifying non-JSON messages are logged and discarded without stopping the consumer.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`b377d96`](https://github.com/naylsonferreira/metal-rabbit/commit/b377d969071af5e588ffcaf81775729bf3dee579))
+
+
 ## v0.1.0 (2026-04-25)
 
 ### Chores
