@@ -1,8 +1,8 @@
-from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
 import aio_pika
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from metal_rabbit.client import MetalRabbitClient
 
@@ -14,14 +14,22 @@ class ExchangeType(str, Enum):
     HEADERS = "headers"
 
 
-@dataclass(frozen=True)
-class MetalRabbitConfig:
+class MetalRabbitConfig(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     exchange_name: str
     queue_name: str
     routing_key: str
     exchange_type: ExchangeType = ExchangeType.DIRECT
     durable: bool = True
     persistent: bool = True
+
+    @field_validator("exchange_name", "queue_name", "routing_key")
+    @classmethod
+    def must_not_be_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be empty or blank")
+        return value
 
 
 class MetalRabbitProducer:
