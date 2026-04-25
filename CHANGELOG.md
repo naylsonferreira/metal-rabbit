@@ -1,6 +1,45 @@
 # CHANGELOG
 
 
+## v0.3.0 (2026-04-25)
+
+### Documentation
+
+* docs: update imports to metal_rabbit.fastapi across README and example
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`86cab1f`](https://github.com/naylsonferreira/metal-rabbit/commit/86cab1fcfcc9b7eb63ac2df44cec1c51dfada682))
+
+### Features
+
+* feat: use SecretStr for RABBITMQ_PASSWORD to prevent credential leaks in logs
+
+Password is now stored as pydantic.SecretStr — str(settings) and repr(settings)
+show '**********' instead of the plaintext value. get_url() calls
+get_secret_value() internally so the AMQP URL is still constructed correctly.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`216ec65`](https://github.com/naylsonferreira/metal-rabbit/commit/216ec65de598b2022d5d10d908caf77afb5e27d9))
+
+### Fixes
+
+* fix: enforce config class attribute and use public API in e2e fixture
+
+MetalRabbitConsumer.__init__ now raises TypeError immediately if a subclass
+forgets to define the required config attribute, instead of failing later at
+start(). e2e fixture uses client.start() instead of the internal _ensure_started().
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`29c289c`](https://github.com/naylsonferreira/metal-rabbit/commit/29c289c09bf48c995f1d44733d42c67022d8bcf1))
+
+### Refactoring
+
+* refactor: extract FastAPI dependency to optional metal_rabbit.fastapi module
+
+Moves get_metal_rabbit_client and its fastapi import out of client.py into a
+new metal_rabbit.fastapi module. fastapi is now an optional dependency installed
+via pip install metal-rabbit[fastapi], keeping the core library framework-agnostic.
+
+Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com> ([`dba5038`](https://github.com/naylsonferreira/metal-rabbit/commit/dba50384dd5186bfb9b88aea15b559945911455f))
+
+
 ## v0.2.0 (2026-04-25)
 
 ### Documentation

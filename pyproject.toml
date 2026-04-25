@@ -1,6 +1,6 @@
 [project]
 name = "metal-rabbit"
-version = "0.2.0"
+version = "0.3.0"
 description = "RabbitMQ configuration library for FastAPI"
 authors = [
     {name = "Naylson Ferreira", email = "naylsonfsa@gmail.com"}
