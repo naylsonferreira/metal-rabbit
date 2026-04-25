@@ -1,6 +1,6 @@
 # metal-rabbit
 
-RabbitMQ client library for FastAPI with connection pooling, typed topology configuration, and a decorator-based consumer API.
+Async RabbitMQ client library for FastAPI. Uses a single `connect_robust` connection with an async channel pool per process, decorator-based consumer API, and typed topology configuration via Pydantic.
 
 ## Installation
 
@@ -23,8 +23,8 @@ Settings are loaded from environment variables (or a `.env` file via pydantic-se
 | `RABBITMQ_VHOST` | `/` | Virtual host |
 | `RABBITMQ_HEARTBEAT` | `600` | Heartbeat interval in seconds |
 | `RABBITMQ_BLOCKED_CONNECTION_TIMEOUT` | `300` | Blocked connection timeout in seconds |
-| `RABBITMQ_POOL_SIZE` | `10` | Max connections in the pool |
-| `RABBITMQ_POOL_ACQUIRE_TIMEOUT` | `5` | Seconds to wait for a free connection |
+| `RABBITMQ_CHANNEL_POOL_SIZE` | `10` | Max channels in the pool |
+| `RABBITMQ_POOL_ACQUIRE_TIMEOUT` | `5` | Seconds to wait for a free channel |
 
 `.env` example:
 
@@ -46,7 +46,7 @@ from metal_rabbit.producer import ExchangeType, MetalRabbitConfig
 from metal_rabbit.settings import MetalRabbitSettings
 
 settings = MetalRabbitSettings()
-client = MetalRabbitClient(settings)
+client = MetalRabbitClient(settings=settings)
 
 ORDERS_CONFIG = MetalRabbitConfig(
     exchange_name="orders",
@@ -57,26 +57,26 @@ ORDERS_CONFIG = MetalRabbitConfig(
 
 
 @client.consumer(ORDERS_CONFIG)
-def handle_order(payload: dict) -> None:
+async def handle_order(payload: dict) -> None:
     print(f"order received: {payload}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    client.start(app)   # starts consumers and registers client on app.state
+    await client.start(app)   # connects, starts consumer tasks, registers on app.state
     yield
-    client.close()      # graceful shutdown
+    await client.close()      # graceful shutdown
 
 
 app = FastAPI(lifespan=lifespan)
 
 
 @app.post("/orders", status_code=202)
-def create_order(
+async def create_order(
     body: dict,
-    rabbit: MetalRabbitClient = Depends(get_metal_rabbit_client),
+    rabbit_client: MetalRabbitClient = Depends(get_metal_rabbit_client),
 ) -> dict:
-    rabbit.publish(queue_name=ORDERS_CONFIG.queue_name, message=body)
+    await rabbit_client.publish(queue_name=ORDERS_CONFIG.queue_name, message=body)
     return {"status": "queued"}
 ```
 
@@ -84,25 +84,24 @@ def create_order(
 
 ### `MetalRabbitClient`
 
-The central object. Manages a thread-safe connection pool and exposes the publish/consume API.
+The central object. Manages a single `connect_robust` connection (auto-reconnect) and an async channel pool. All methods are coroutines.
 
 ```python
 from metal_rabbit.client import MetalRabbitClient
 from metal_rabbit.settings import MetalRabbitSettings
 
-client = MetalRabbitClient(MetalRabbitSettings())
+client = MetalRabbitClient(settings=MetalRabbitSettings())
 ```
 
-You can also pass a pre-built `pika.URLParameters` directly:
+You can also pass a URL string directly:
 
 ```python
-import pika
-client = MetalRabbitClient(parameters=pika.URLParameters("amqp://guest:guest@localhost/"))
+client = MetalRabbitClient(url="amqp://guest:guest@localhost/")
 ```
 
 ### `MetalRabbitConfig`
 
-Frozen dataclass that describes a topology (exchange + queue + binding).
+Pydantic model that describes a topology (exchange + queue + binding). Fields are validated at construction time — empty or blank strings are rejected.
 
 ```python
 from metal_rabbit.producer import ExchangeType, MetalRabbitConfig
@@ -135,7 +134,7 @@ ExchangeType.HEADERS  # "headers"
 **Simple publish** — directly to a queue (default exchange, no topology setup required):
 
 ```python
-client.publish(queue_name="jobs", message={"job_id": "abc"})
+await client.publish(queue_name="jobs", message={"job_id": "abc"})
 ```
 
 Accepts `dict`, `list`, `str`, or `bytes`. Dicts and lists are serialized as JSON with `content-type: application/json`.
@@ -146,8 +145,8 @@ Accepts `dict`, `list`, `str`, or `bytes`. Dicts and lists are serialized as JSO
 from metal_rabbit.producer import MetalRabbitProducer
 
 producer = MetalRabbitProducer(client=client, config=config)
-producer.setup()                          # declares exchange, queue, and binding
-producer.publish({"event": "user.created", "id": 1})
+await producer.setup()                          # declares exchange, queue, and binding
+await producer.publish({"event": "user.created", "id": 1})
 ```
 
 ### Consuming messages
@@ -156,16 +155,19 @@ producer.publish({"event": "user.created", "id": 1})
 
 ```python
 @client.consumer(config)
-def handle_event(payload: dict) -> None:
+async def handle_event(payload: dict) -> None:
     ...
 
-client.start()  # spawns one daemon thread per registered consumer
+await client.start()  # spawns one asyncio Task per registered consumer
 ```
+
+Sync handlers are also accepted — the decorator detects coroutines automatically.
 
 **Class-based** — subclass `MetalRabbitConsumer` for more control:
 
 ```python
 from metal_rabbit.consumer import MetalRabbitConsumer
+import aio_pika
 
 class OrderConsumer(MetalRabbitConsumer):
     config = MetalRabbitConfig(
@@ -174,13 +176,13 @@ class OrderConsumer(MetalRabbitConsumer):
         routing_key="orders.created",
     )
 
-    def _on_message(self, channel, method, properties, payload: dict) -> None:
+    async def _on_message(self, message: aio_pika.IncomingMessage, payload: dict) -> None:
         print(payload)
 
 consumer = OrderConsumer(client)
-consumer.start()
+await consumer.start()
 # ...
-consumer.stop()
+await consumer.stop()
 ```
 
 Messages that fail to deserialize as JSON are nack'd and discarded. Unhandled exceptions in the callback trigger a nack (no requeue).
@@ -188,9 +190,9 @@ Messages that fail to deserialize as JSON are nack'd and discarded. Unhandled ex
 ### Low-level topology management
 
 ```python
-client.declare_exchange(exchange_name="events", exchange_type="topic")
-client.declare_queue("events.user_signed_up")
-client.bind_queue(
+await client.declare_exchange(exchange_name="events", exchange_type="topic")
+await client.declare_queue("events.user_signed_up")
+await client.bind_queue(
     queue_name="events.user_signed_up",
     exchange_name="events",
     routing_key="events.user_signed_up",
@@ -201,14 +203,14 @@ client.bind_queue(
 
 ### FastAPI dependency
 
-`get_metal_rabbit_client` is a FastAPI dependency that reads the client from `app.state.rabbitmq_client` (set automatically by `client.start(app)`):
+`get_metal_rabbit_client` is a FastAPI dependency that reads the client from `app.state.rabbitmq_client` (set automatically by `await client.start(app)`):
 
 ```python
 from metal_rabbit.client import get_metal_rabbit_client
 
 @app.get("/healthcheck")
-def healthcheck(rabbit: MetalRabbitClient = Depends(get_metal_rabbit_client)):
-    rabbit.ping()
+async def healthcheck(client: MetalRabbitClient = Depends(get_metal_rabbit_client)):
+    await client.ping()
     return {"status": "ok"}
 ```
 
