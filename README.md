@@ -8,6 +8,12 @@ Async RabbitMQ client library for FastAPI. Uses a single `connect_robust` connec
 pip install metal-rabbit
 ```
 
+For FastAPI integration:
+
+```bash
+pip install metal-rabbit[fastapi]
+```
+
 Requires Python 3.14+.
 
 ## Configuration
@@ -41,7 +47,8 @@ RABBITMQ_VHOST=/
 ```python
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI
-from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.fastapi import get_metal_rabbit_client
 from metal_rabbit.producer import ExchangeType, MetalRabbitConfig
 from metal_rabbit.settings import MetalRabbitSettings
 
@@ -206,7 +213,7 @@ await client.bind_queue(
 `get_metal_rabbit_client` is a FastAPI dependency that reads the client from `app.state.rabbitmq_client` (set automatically by `await client.start(app)`):
 
 ```python
-from metal_rabbit.client import get_metal_rabbit_client
+from metal_rabbit.fastapi import get_metal_rabbit_client
 
 @app.get("/healthcheck")
 async def healthcheck(client: MetalRabbitClient = Depends(get_metal_rabbit_client)):

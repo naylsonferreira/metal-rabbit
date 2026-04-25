@@ -4,7 +4,8 @@ from typing import Any
 from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.fastapi import get_metal_rabbit_client
 from metal_rabbit.producer import MetalRabbitConfig
 from metal_rabbit.settings import MetalRabbitSettings
 

@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 from starlette.requests import Request
 
-from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.fastapi import get_metal_rabbit_client
 from metal_rabbit.producer import ExchangeType, MetalRabbitConfig
 
 _TEST_URL = "amqp://guest:guest@localhost:5672/%2F"
