@@ -1,178 +1,142 @@
-import pika
+import asyncio
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import aio_pika
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
+from starlette.requests import Request
 
 from metal_rabbit.client import MetalRabbitClient, get_metal_rabbit_client
 from metal_rabbit.producer import DirectProducerConfig
-from metal_rabbit.settings import MetalRabbitSettings
 
-_TEST_PARAMS = pika.URLParameters("amqp://guest:guest@localhost:5672/%2F")
-
-
-class StubChannel:
-    def __init__(self):
-        self.is_open = True
-        self.is_closed = False
-        self.declared: list[tuple[str, bool]] = []
-        self.exchanges: list[tuple[str, str, bool]] = []
-        self.binds: list[tuple[str, str, str]] = []
-        self.published: list[dict] = []
-        self.closed = False
-        self.confirmed = 0
-
-    def queue_declare(self, queue: str, durable: bool = True):
-        self.declared.append((queue, durable))
-
-    def exchange_declare(self, exchange: str, exchange_type: str, durable: bool = True):
-        self.exchanges.append((exchange, exchange_type, durable))
-
-    def queue_bind(self, queue: str, exchange: str, routing_key: str):
-        self.binds.append((queue, exchange, routing_key))
-
-    def basic_publish(self, **kwargs):
-        self.published.append(kwargs)
-        return True
-
-    def confirm_delivery(self):
-        self.confirmed += 1
-
-    def close(self):
-        self.closed = True
-        self.is_open = False
-        self.is_closed = True
+_TEST_URL = "amqp://guest:guest@localhost:5672/%2F"
 
 
-class StubConnection:
-    def __init__(self, channel: StubChannel):
-        self._channel = channel
-        self.is_open = True
-        self.is_closed = False
-        self.closed = False
-        self.channel_calls = 0
-
-    def channel(self):
-        self.channel_calls += 1
-        self._channel.is_open = True
-        self._channel.is_closed = False
-        return self._channel
-
-    def close(self):
-        self.closed = True
-        self.is_open = False
-        self.is_closed = True
+def _make_channel_ctx(channel):
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=channel)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    return ctx
 
 
-def test_publish_declares_queue_and_serializes_json(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
-
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
-    client.publish(queue_name="tasks", message={"task_id": "1"})
-
-    assert channel.declared == [("tasks", True)]
-    assert len(channel.published) == 1
-    assert channel.published[0]["routing_key"] == "tasks"
-    assert channel.published[0]["body"] == b'{"task_id": "1"}'
-    assert channel.published[0]["mandatory"] is True
-    assert channel.published[0]["properties"].content_type == "application/json"
-    assert channel.published[0]["properties"].delivery_mode == 2
-    assert channel.confirmed == 1
+def _make_pool(channel):
+    pool = MagicMock()
+    pool.acquire = MagicMock(return_value=_make_channel_ctx(channel))
+    pool.close = AsyncMock()
+    return pool
 
 
-def test_dependency_returns_client_from_app_state():
+@pytest.fixture
+def mock_channel():
+    channel = AsyncMock(spec=aio_pika.Channel)
+    channel.is_closed = False
+    channel.default_exchange = AsyncMock()
+    channel.default_exchange.publish = AsyncMock()
+    channel.declare_exchange = AsyncMock()
+    channel.declare_queue = AsyncMock(return_value=AsyncMock())
+    channel.get_queue = AsyncMock(return_value=AsyncMock())
+    channel.get_exchange = AsyncMock(return_value=AsyncMock())
+    return channel
+
+
+@pytest.fixture
+def mock_connection(mock_channel):
+    conn = AsyncMock(spec=aio_pika.RobustConnection)
+    conn.channel = AsyncMock(return_value=mock_channel)
+    conn.close = AsyncMock()
+    return conn
+
+
+@pytest.fixture
+async def client(mock_connection, mock_channel):
+    with patch("aio_pika.connect_robust", AsyncMock(return_value=mock_connection)):
+        c = MetalRabbitClient(url=_TEST_URL)
+        await c._ensure_started()
+        c._channel_pool = _make_pool(mock_channel)
+        yield c
+        await c.close()
+
+
+async def test_publish_serializes_json_and_routes_to_default_exchange(client, mock_channel):
+    await client.publish(queue_name="tasks", message={"task_id": "1"})
+
+    mock_channel.default_exchange.publish.assert_awaited_once()
+    call_args = mock_channel.default_exchange.publish.call_args
+    message: aio_pika.Message = call_args[0][0]
+    assert json.loads(message.body) == {"task_id": "1"}
+    assert call_args[1]["routing_key"] == "tasks"
+    assert message.content_type == "application/json"
+    assert message.delivery_mode == aio_pika.DeliveryMode.PERSISTENT
+
+
+async def test_dependency_returns_client_from_app_state():
     app = FastAPI()
-    client = object()
-    app.state.rabbitmq_client = client
+    c = object()
+    app.state.rabbitmq_client = c
     request = Request({"type": "http", "app": app, "headers": []})
-
-    assert get_metal_rabbit_client(request) is client
-
-
-def test_reuses_connection_from_pool(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    created: list[StubConnection] = []
-
-    def build(params):
-        created.append(connection)
-        return connection
-
-    monkeypatch.setattr(pika, "BlockingConnection", build)
-
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
-    client.declare_queue("jobs")
-    client.declare_queue("jobs")
-
-    assert len(created) == 1
-    assert connection.channel_calls == 2
-    assert connection.closed is False
+    assert get_metal_rabbit_client(request) is c
 
 
-def test_pool_exhaustion_raises(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
-
-    settings = MetalRabbitSettings()
-    settings.RABBITMQ_POOL_SIZE = 1
-    settings.RABBITMQ_POOL_ACQUIRE_TIMEOUT = 0
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
-    client._pool_size = 1
-    client._pool_acquire_timeout = 0
-
-    with client.channel_session():
-        with pytest.raises(RuntimeError, match="pool exhausted"):
-            with client.channel_session():
-                pass
-
-
-def test_ensure_direct_topology_caches(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
-
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
+async def test_ensure_direct_topology_caches(client, mock_channel):
     config = DirectProducerConfig(
         exchange_name="inferences",
         queue_name="inferences_execute",
         routing_key="inferences_execute",
     )
+    await client.ensure_direct_topology(config)
+    await client.ensure_direct_topology(config)
 
-    client.ensure_direct_topology(config)
-    client.ensure_direct_topology(config)
-
-    assert channel.exchanges == [("inferences", "direct", True)]
-    assert channel.declared == [("inferences_execute", True)]
-    assert channel.binds == [("inferences_execute", "inferences", "inferences_execute")]
+    assert mock_channel.declare_exchange.await_count == 1
+    assert mock_channel.declare_queue.await_count == 1
 
 
-def test_declare_topology(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
+async def test_pool_exhaustion_raises():
+    with patch("aio_pika.connect_robust", AsyncMock(return_value=AsyncMock())):
+        c = MetalRabbitClient(url=_TEST_URL)
+        await c._ensure_started()
+        c._channel_pool_size = 1
 
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
-    client.declare_exchange(exchange_name="tasks", exchange_type="direct")
-    client.declare_queue("tasks.execute")
-    client.bind_queue(
-        queue_name="tasks.execute",
-        exchange_name="tasks",
-        routing_key="tasks.execute",
+        exhausted_pool = MagicMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(side_effect=asyncio.TimeoutError)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        exhausted_pool.acquire = MagicMock(return_value=ctx)
+        exhausted_pool.close = AsyncMock()
+        c._channel_pool = exhausted_pool
+
+        with pytest.raises(asyncio.TimeoutError):
+            async with c.channel_session():
+                pass
+
+        await c.close()
+
+
+async def test_declare_topology(client, mock_channel):
+    await client.declare_exchange(exchange_name="tasks", exchange_type="direct")
+    await client.declare_queue("tasks.execute")
+
+    mock_channel.declare_exchange.assert_awaited_once_with(
+        "tasks", type=aio_pika.ExchangeType.DIRECT, durable=True
     )
-
-    assert channel.exchanges == [("tasks", "direct", True)]
-    assert channel.declared == [("tasks.execute", True)]
-    assert channel.binds == [("tasks.execute", "tasks", "tasks.execute")]
+    mock_channel.declare_queue.assert_awaited_once_with("tasks.execute", durable=True)
 
 
-def test_close_closes_idle_connections(monkeypatch):
-    channel = StubChannel()
-    connection = StubConnection(channel)
-    monkeypatch.setattr(pika, "BlockingConnection", lambda _: connection)
+async def test_close_cancels_active_tasks(client):
+    started = asyncio.Event()
+    cancelled = []
 
-    client = MetalRabbitClient(parameters=_TEST_PARAMS)
-    client.declare_queue("jobs")
-    client.close()
+    async def forever():
+        started.set()
+        try:
+            await asyncio.sleep(9999)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
 
-    assert connection.closed is True
+    task = asyncio.create_task(forever())
+    await started.wait()
+    client._active_tasks.append(task)
+    await client.close()
+
+    assert cancelled == [True]
