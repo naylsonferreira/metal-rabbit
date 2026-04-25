@@ -43,16 +43,16 @@ api.add_middleware(
 
 @api.get("/healthcheck", status_code=200)
 async def healthcheck(
-    c: MetalRabbitClient = Depends(get_metal_rabbit_client),
+    rabbit_client: MetalRabbitClient = Depends(get_metal_rabbit_client),
 ) -> dict[str, str]:
-    await c.ping()
+    await rabbit_client.ping()
     return {"message": "OK"}
 
 
 @api.post("/tasks", status_code=202)
 async def publish_task(
     body: dict[str, Any],
-    c: MetalRabbitClient = Depends(get_metal_rabbit_client),
+    rabbit_client: MetalRabbitClient = Depends(get_metal_rabbit_client),
 ) -> dict[str, str]:
-    await c.publish(queue_name=TASK_CONFIG.queue_name, message=body)
+    await rabbit_client.publish(queue_name=TASK_CONFIG.queue_name, message=body)
     return {"message": "queued"}
