@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 fastapi = ["fastapi>=0.115.12,<0.116.0"]
+otel = ["opentelemetry-api>=1.20.0", "opentelemetry-sdk>=1.20.0"]
 
 [project.urls]
 Homepage = "https://github.com/naylsonferreira/metal-rabbit"
@@ -47,6 +48,8 @@ mypy = "^1.5.0"
 python-semantic-release = "^9.0.0"
 uvicorn = "^0.34.0"
 fastapi = "^0.115.12"
+opentelemetry-sdk = ">=1.20.0"
+httpx = "^0.28.1"
 
 [tool.mypy]
 python_version = "3.14"
@@ -82,3 +85,4 @@ upload_to_vcs_release = true
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
+
