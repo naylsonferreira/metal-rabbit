@@ -1,7 +1,6 @@
 from enum import Enum
 from typing import Any
 
-import aio_pika
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from metal_rabbit.client import MetalRabbitClient
@@ -41,17 +40,9 @@ class MetalRabbitProducer:
         await self.client.ensure_direct_topology(self.config)
 
     async def publish(self, message: dict[str, Any] | list[Any] | str | bytes) -> None:
-        body, content_type = self.client._serialize_message(message)
-        delivery_mode = (
-            aio_pika.DeliveryMode.PERSISTENT
-            if self.config.persistent
-            else aio_pika.DeliveryMode.NOT_PERSISTENT
-        )
-        aio_message = aio_pika.Message(
-            body=body,
-            content_type=content_type,
-            delivery_mode=delivery_mode,
-        )
+        message = self.client.instrumentation.annotate(message, queue=self.config.queue_name)
+        aio_message = self.client.build_message(message, persistent=self.config.persistent)
+
         async with self.client.channel_session() as channel:
             await self.client.ensure_direct_topology(self.config, channel=channel)
             exchange = await channel.get_exchange(self.config.exchange_name)
