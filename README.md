@@ -8,11 +8,19 @@ Async RabbitMQ client library for FastAPI. Uses a single `connect_robust` connec
 pip install metal-rabbit
 ```
 
-For FastAPI integration:
+For FastAPI integration (dependency and correlation-id middleware):
 
 ```bash
 pip install metal-rabbit[fastapi]
 ```
+
+For OpenTelemetry metrics on consumers:
+
+```bash
+pip install metal-rabbit[otel]
+```
+
+Neither extra is needed for publishing and consuming — see [Instrumentation](#instrumentation).
 
 Requires Python 3.14+.
 
@@ -193,6 +201,98 @@ await consumer.stop()
 ```
 
 Messages that fail to deserialize as JSON are nack'd and discarded. Unhandled exceptions in the callback trigger a nack (no requeue).
+
+### Instrumentation
+
+Every published message carries an AMQP `timestamp`. That is not for your code — it is what
+lets RabbitMQ answer `queue_head_message_timestamp`, the age of the oldest message still
+waiting. Without it that metric is `NaN`, and a dashboard cannot tell a queue that is merely
+busy from one that stopped being drained.
+
+Anything beyond the timestamp is **opt-in**. The client takes an `instrumentation` object,
+applied in the two places worth wrapping: outgoing payloads (`annotate`) and the execution of
+a consumer handler (`consuming`). Passing nothing keeps the library exactly as quiet as before.
+
+```python
+from metal_rabbit.client import MetalRabbitClient
+from metal_rabbit.instrumentation import (
+    CorrelationInstrumentation,
+    MetricsInstrumentation,  # needs the [otel] extra
+    compose,
+)
+
+client = MetalRabbitClient(
+    instrumentation=compose(
+        CorrelationInstrumentation(),
+        MetricsInstrumentation(),
+    )
+)
+```
+
+| Instrumentation | What it does | Needs |
+|---|---|---|
+| `NullInstrumentation` | nothing; the default | — |
+| `CorrelationInstrumentation` | injects the correlation id into published payloads, binds it from consumed ones | — |
+| `MetricsInstrumentation` | counts handled messages by outcome and records the handler's duration | `metal-rabbit[otel]` |
+| `CompositeInstrumentation` / `compose(...)` | runs several in order | — |
+
+Write your own by matching the `Instrumentation` protocol — two methods, no base class to
+inherit:
+
+```python
+class TenantInstrumentation:
+    def annotate(self, payload, *, queue):
+        return payload
+
+    @asynccontextmanager
+    async def consuming(self, payload, *, queue, task):
+        yield
+```
+
+#### Correlation id
+
+One id follows a request across services: an HTTP request mints it, publishing carries it in
+the payload, consuming binds it back into the context, and the id ends up on every log line
+along the way.
+
+```python
+from metal_rabbit.correlation import get_correlation_id, set_correlation_id
+from metal_rabbit.fastapi import CorrelationIdMiddleware   # needs the [fastapi] extra
+
+app.add_middleware(CorrelationIdMiddleware)   # honours X-Request-ID, echoes it back
+logger.info("processing", correlation_id=get_correlation_id())
+```
+
+The payload field is `request_id` and the header is `X-Request-ID`; both are exported as
+`CORRELATION_FIELD` and `CORRELATION_HEADER`. With no id in context, `get_correlation_id()`
+returns `"-"` rather than `None`, so log lines keep their shape.
+
+#### Metrics
+
+`MetricsInstrumentation` records two instruments, both labelled with
+`messaging.destination.name`, `task` and `outcome` (`ok` or `error`):
+
+| Instrument | Type |
+|---|---|
+| `messaging.consumed.messages` | counter |
+| `messaging.consumed.duration` | histogram, seconds |
+
+The outcome starts as `error` and only becomes `ok` after the handler returns, so an exception
+is counted as a failure and still propagates.
+
+**Wire the duration view.** OTel's default histogram buckets start at 0, 5, 10, 25 — sized for
+milliseconds, while the instrument reports seconds as the convention asks. A handler taking
+single-digit milliseconds lands entirely in the first bucket and `histogram_quantile`
+interpolates inside it: measured, a p95 of 2.6 ms worth of work read **4.75 s**. The library
+ships the boundaries it expects:
+
+```python
+from metal_rabbit.instrumentation import duration_view
+
+MeterProvider(resource=resource, views=[duration_view()], metric_readers=[reader])
+```
+
+Pass `meter=` to the instrumentation if you keep your own provider instead of the global one.
 
 ### Low-level topology management
 
