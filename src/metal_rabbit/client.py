@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import aio_pika
@@ -9,6 +10,7 @@ from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobus
 from aio_pika.pool import Pool
 from loguru import logger
 
+from metal_rabbit.instrumentation import Instrumentation, NullInstrumentation
 from metal_rabbit.settings import MetalRabbitSettings
 
 if TYPE_CHECKING:
@@ -20,8 +22,11 @@ class MetalRabbitClient:
         self,
         settings: MetalRabbitSettings | None = None,
         url: str | None = None,
+        instrumentation: Instrumentation | None = None,
     ):
         resolved = settings or MetalRabbitSettings()
+
+        self.instrumentation: Instrumentation = instrumentation or NullInstrumentation()
 
         self._url = url or resolved.get_url()
         if self._url is None:
@@ -186,15 +191,8 @@ class MetalRabbitClient:
         durable: bool = True,
         persistent: bool = True,
     ) -> None:
-        body, content_type = self._serialize_message(message)
-        delivery_mode = (
-            aio_pika.DeliveryMode.PERSISTENT if persistent else aio_pika.DeliveryMode.NOT_PERSISTENT
-        )
-        aio_message = aio_pika.Message(
-            body=body,
-            content_type=content_type,
-            delivery_mode=delivery_mode,
-        )
+        message = self.instrumentation.annotate(message, queue=queue_name)
+        aio_message = self.build_message(message, persistent=persistent)
 
         async with self.channel_session() as channel:
             if exchange == "":
@@ -241,7 +239,12 @@ class MetalRabbitClient:
                             )
                             continue
                         try:
-                            await on_message_callback(message, payload)
+                            async with self.instrumentation.consuming(
+                                payload,
+                                queue=config.queue_name,
+                                task=name,
+                            ):
+                                await on_message_callback(message, payload)
                         except Exception:
                             logger.exception("Unhandled error in consumer {!r}", name)
                             raise
@@ -265,6 +268,23 @@ class MetalRabbitClient:
         self._connection = None
         self._channel_pool = None
         self._topology_lock = None
+
+    def build_message(
+        self,
+        message: dict[str, Any] | list[Any] | str | bytes,
+        *,
+        persistent: bool = True,
+    ) -> aio_pika.Message:
+        body, content_type = self._serialize_message(message)
+        delivery_mode = (
+            aio_pika.DeliveryMode.PERSISTENT if persistent else aio_pika.DeliveryMode.NOT_PERSISTENT
+        )
+        return aio_pika.Message(
+            body=body,
+            content_type=content_type,
+            delivery_mode=delivery_mode,
+            timestamp=datetime.now(timezone.utc),
+        )
 
     @staticmethod
     def _serialize_message(
