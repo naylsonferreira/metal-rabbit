@@ -59,9 +59,10 @@ async def test_null_instrumentation_wraps_without_side_effects():
 def test_correlation_instrumentation_injects_on_publish():
     payload = {"tenant_id": "t1"}
 
-    CorrelationInstrumentation().annotate(payload, queue="q")
+    annotated = CorrelationInstrumentation().annotate(payload, queue="q")
 
-    assert re.fullmatch(r"[0-9a-f]{32}", payload["request_id"])
+    assert re.fullmatch(r"[0-9a-f]{32}", annotated["request_id"])
+    assert payload == {"tenant_id": "t1"}
 
 
 @pytest.mark.asyncio

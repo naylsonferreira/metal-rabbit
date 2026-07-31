@@ -267,6 +267,14 @@ The payload field is `request_id` and the header is `X-Request-ID`; both are exp
 `CORRELATION_FIELD` and `CORRELATION_HEADER`. With no id in context, `get_correlation_id()`
 returns `"-"` rather than `None`, so log lines keep their shape.
 
+An incoming id is only adopted if it matches `[A-Za-z0-9._-]{1,64}`; anything else is
+replaced by a fresh one. The id arrives from outside — an HTTP header, or the payload of a
+message someone else published — and it ends up on every log line, so it is not a string to
+take on trust.
+
+`annotate` does not touch the dict you hand it: it returns a copy carrying the id. A payload
+that already has a `request_id` keeps it, which is what lets an id survive a hop.
+
 #### Metrics
 
 `MetricsInstrumentation` records two instruments, both labelled with

@@ -33,6 +33,28 @@ def test_generates_a_new_one_when_the_value_is_unusable(value):
     assert re.fullmatch(r"[0-9a-f]{32}", assigned)
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "A" * (correlation.MAX_CORRELATION_ID_LENGTH + 1),
+        "id with spaces",
+        "line\nbreak",
+        "semi;colon",
+        "pipe|d",
+    ],
+)
+def test_refuses_an_id_that_does_not_look_like_one(value):
+    assigned = correlation.set_correlation_id(value)
+
+    assert re.fullmatch(r"[0-9a-f]{32}", assigned)
+    assert correlation.get_correlation_id() == assigned
+
+
+@pytest.mark.parametrize("value", ["req-1", "abc123", "a.b_c-D", "A" * 64])
+def test_accepts_a_well_formed_id(value):
+    assert correlation.set_correlation_id(value) == value
+
+
 def test_binds_from_the_payload_field():
     correlation.bind_from_payload({"request_id": "from-the-queue", "tenant_id": "t1"})
 
@@ -48,28 +70,44 @@ def test_binds_a_new_one_when_the_payload_has_no_field(payload):
 
 def test_injects_the_current_id_into_the_payload():
     correlation.set_correlation_id("req-1")
-    payload = {"tenant_id": "t1"}
 
-    correlation.inject_into_payload(payload)
+    annotated = correlation.inject_into_payload({"tenant_id": "t1"})
 
-    assert payload["request_id"] == "req-1"
+    assert annotated == {"tenant_id": "t1", "request_id": "req-1"}
 
 
 def test_does_not_overwrite_an_id_already_in_the_payload():
     correlation.set_correlation_id("req-1")
     payload = {"request_id": "already-there"}
 
-    correlation.inject_into_payload(payload)
-
-    assert payload["request_id"] == "already-there"
+    assert correlation.inject_into_payload(payload)["request_id"] == "already-there"
 
 
 def test_injects_a_fresh_id_when_there_is_no_context():
+    annotated = correlation.inject_into_payload({"tenant_id": "t1"})
+
+    assert re.fullmatch(r"[0-9a-f]{32}", annotated["request_id"])
+
+
+def test_leaves_the_caller_dict_untouched():
+    correlation.set_correlation_id("req-1")
     payload = {"tenant_id": "t1"}
 
     correlation.inject_into_payload(payload)
 
-    assert re.fullmatch(r"[0-9a-f]{32}", payload["request_id"])
+    assert payload == {"tenant_id": "t1"}
+
+
+def test_a_reused_payload_does_not_carry_the_previous_id():
+    payload = {"tenant_id": "t1"}
+
+    correlation.set_correlation_id("req-A")
+    first = correlation.inject_into_payload(payload)
+    correlation.set_correlation_id("req-B")
+    second = correlation.inject_into_payload(payload)
+
+    assert first["request_id"] == "req-A"
+    assert second["request_id"] == "req-B"
 
 
 @pytest.mark.parametrize("payload", [None, "text", [1, 2]])

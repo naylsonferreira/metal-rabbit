@@ -48,6 +48,15 @@ def test_generates_a_new_id_when_the_header_is_blank(client):
     assert re.fullmatch(r"[0-9a-f]{32}", response.json()["correlation_id"])
 
 
+def test_replaces_an_id_that_does_not_look_like_one(client):
+    hostile = "A" * 5000
+
+    response = client.get("/echo", headers={correlation.CORRELATION_HEADER: hostile})
+
+    assert re.fullmatch(r"[0-9a-f]{32}", response.json()["correlation_id"])
+    assert response.headers[correlation.CORRELATION_HEADER] != hostile
+
+
 def test_two_requests_do_not_share_an_id(client):
     first = client.get("/echo").json()["correlation_id"]
     second = client.get("/echo").json()["correlation_id"]

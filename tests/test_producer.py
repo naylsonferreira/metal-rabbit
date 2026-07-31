@@ -1,3 +1,4 @@
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
@@ -112,7 +113,9 @@ async def test_correlation_instrumentation_annotates_the_published_payload(excha
 
     await producer.publish(payload)
 
-    assert payload["request_id"] == "req-1"
+    published = json.loads(exchange.published[0][0].body.decode("utf-8"))
+    assert published == {"tenant_id": "t1", "request_id": "req-1"}
+    assert payload == {"tenant_id": "t1"}
 
 
 @pytest.mark.asyncio
