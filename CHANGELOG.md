@@ -1,6 +1,128 @@
 # CHANGELOG
 
 
+## v0.4.0 (2026-07-31)
+
+### Features
+
+* feat: make instrumentation optional and own the correlation id (#12)
+
+* feat(correlation): carry one id from an http request through the queue
+
+A request that crosses a service boundary through RabbitMQ loses its identity:
+the log lines on the other side have no way back to the caller. This adds the id
+that ties them together -- a contextvar, the payload field that carries it over
+the wire, and the two operations that matter: binding it from a consumed payload
+and injecting it into a published one.
+
+`get_correlation_id()` returns "-" rather than None when there is nothing in
+context, so a log format that prints the field keeps its shape.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* feat(instrumentation): make instrumentation an opt-in protocol
+
+Two methods and no base class to inherit: `annotate` for outgoing payloads and
+`consuming` as an async context manager around a handler. Those are the only two
+points worth wrapping, and a context manager covers what a consumer needs -- bind
+before, learn the outcome, time it, clean up after.
+
+Four implementations ship with it. `NullInstrumentation` is the default and does
+nothing. `CorrelationInstrumentation` injects and binds the correlation id.
+`MetricsInstrumentation` counts messages by outcome and times the handler, and
+sits behind the new `[otel]` extra so the library keeps no OpenTelemetry
+dependency of its own. `compose(...)` runs several in order and collapses to the
+null case when given nothing.
+
+`duration_view()` ships the histogram boundaries the duration instrument expects.
+OTel's defaults start at 0, 5, 10, 25 -- sized for milliseconds, while the
+instrument reports seconds as the convention asks. A handler taking single-digit
+milliseconds therefore lands entirely in the first bucket and the quantile
+interpolates inside it: measured before writing this, a p95 over 2.6 ms of work
+read 4.75 s.
+
+The meter is injectable, so a test or an app that keeps its own provider does not
+have to touch the global one.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* feat(client): apply the instrumentation and stamp every message
+
+The client takes an `instrumentation` argument and applies it in two places: on
+the payload it is about to publish, and around the callback that handles a
+consumed message. The consume wrapper sits in `consume`, the single point every
+consumer goes through, so both the decorator API and `MetalRabbitConsumer` get it.
+
+Message building moved into `client.build_message`, which the producer now reuses
+instead of assembling its own `aio_pika.Message`. That duplication was the reason
+an application wanting one extra property had to copy the whole publish body.
+
+Every message now carries an AMQP `timestamp`. Nothing in the library reads it --
+RabbitMQ does: `queue_head_message_timestamp`, the age of the oldest message still
+waiting, is `NaN` unless the publisher set the property, and without it a
+dashboard cannot tell a queue that is merely busy from one that stopped being
+drained.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* feat(fastapi): add the correlation id middleware
+
+Honours an incoming `X-Request-ID`, mints one when it is absent or blank, and
+echoes it back on the response so a caller can quote the id it was given. Lives
+in the fastapi module, so it costs nothing to anyone not using the extra.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* docs: document the instrumentation, the correlation id and the duration view
+
+Imports are per module, since the project keeps `__init__.py` empty.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* chore(deps): move the lock to hard-lint-py 0.4.1
+
+0.4.0's `install` wrote `[tool.ruff]`, `[tool.black]` and `[tool.isort]` into the
+project's pyproject.toml, and its own `lint` then refused a project that has
+those sections -- so running the setup the Makefile asks for left `make lint`
+broken. 0.4.1 drops that write ("installer não escreve no projeto do usuário"),
+and also fixes the `target-version` and the `[tool.ruff.lint]` placement it used
+to emit.
+
+The constraint already allowed it; only the lock was behind, and this repository
+was the only one of the three still pinned to 0.4.0. `make lint` and `make
+format` are clean on 0.4.1 with no source changes.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* fix(correlation): validate the incoming id and copy the payload
+
+The id arrives from outside — an HTTP header, or the payload of a message
+someone else published — and ends up on every log line, so only
+[A-Za-z0-9._-]{1,64} is adopted; anything else is replaced by a fresh id.
+Validating inside set_correlation_id covers both doors, including
+bind_from_payload, which had no transport-level protection at all.
+
+inject_into_payload now returns a copy instead of writing into the caller's
+dict, where setdefault made a reused payload publish the id of the first
+context it passed through.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+* refactor(instrumentation): type consuming as an async context manager
+
+The protocol declared consuming as returning Any, so nothing stopped an
+implementation from returning something that is not a context manager —
+including the runtime_checkable isinstance, which only checks that the
+methods exist. Typing it as AbstractAsyncContextManager[None] makes mypy
+reject that and documents the contract for anyone writing their own.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>
+
+---------
+
+Co-authored-by: Claude Opus 5 <noreply@anthropic.com> ([`b0d8278`](https://github.com/naylsonferreira/metal-rabbit/commit/b0d8278ac1d65dfe9bc8c8a479a25805fcb46b82))
+
+
 ## v0.3.1 (2026-04-25)
 
 ### Fixes
