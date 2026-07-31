@@ -1,6 +1,6 @@
 import time
 from collections.abc import AsyncIterator, Iterable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from typing import Any, Protocol, runtime_checkable
 
 from metal_rabbit.correlation import bind_from_payload, inject_into_payload, reset_correlation_id
@@ -12,7 +12,9 @@ DURATION_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.
 class Instrumentation(Protocol):
     def annotate(self, payload: Any, *, queue: str) -> Any: ...
 
-    def consuming(self, payload: Any, *, queue: str, task: str) -> Any: ...
+    def consuming(
+        self, payload: Any, *, queue: str, task: str
+    ) -> AbstractAsyncContextManager[None]: ...
 
 
 class NullInstrumentation:
