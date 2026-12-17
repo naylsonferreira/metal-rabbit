@@ -93,7 +93,7 @@ def test_main_when_markdown_out_provided_then_writes_comment_table(
     assert COMMENT_MARKER in markdown
     assert "75.00%" in markdown
     assert "2.50%" in markdown
-    assert "25 / 1000 linhas" in markdown
+    assert "25 / 1000 lines" in markdown
 
 
 def test_render_markdown_when_called_then_has_marker_and_two_metric_rows():
@@ -101,7 +101,7 @@ def test_render_markdown_when_called_then_has_marker_and_two_metric_rows():
 
     assert markdown.startswith(COMMENT_MARKER)
     assert "96.40%" in markdown
-    assert "24 / 1000 linhas" in markdown
+    assert "24 / 1000 lines" in markdown
 
 
 def test_main_when_coverage_xml_is_missing_then_exit_one_and_no_txt(

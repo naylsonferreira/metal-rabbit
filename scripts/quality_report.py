@@ -23,7 +23,7 @@ def read_duplication_stats(duplication_report):
     text = Path(duplication_report).read_text(encoding="utf-8")
     match = TOTAL_PATTERN.search(text)
     if match is None:
-        raise ValueError(f"linha TOTAL ausente em {Path(duplication_report).name}")
+        raise ValueError(f"TOTAL line missing in {Path(duplication_report).name}")
     return int(match.group(1)), int(match.group(2)), float(match.group(3))
 
 
@@ -43,14 +43,14 @@ def render_markdown(
 ):
     rows = [
         COMMENT_MARKER,
-        "### Qualidade (CI)",
+        "### Quality (CI)",
         "",
-        "| Métrica | Valor |",
+        "| Metric | Value |",
         "| --- | --- |",
-        f"| Cobertura (`src`) | **{coverage_percent:.2f}%** |",
+        f"| Coverage (`src`) | **{coverage_percent:.2f}%** |",
         (
-            f"| Código duplicado (`symilar`) | **{duplication_percent:.2f}%** "
-            f"({duplication_duplicates} / {duplication_lines} linhas) |"
+            f"| Duplicated code (`symilar`) | **{duplication_percent:.2f}%** "
+            f"({duplication_duplicates} / {duplication_lines} lines) |"
         ),
     ]
     return "\n".join(rows) + "\n"
@@ -72,7 +72,7 @@ def main(
     missing = [path for path in (coverage_xml, duplication_report) if not Path(path).exists()]
     if missing:
         names = ", ".join(Path(path).name for path in missing)
-        print(f"Entrada ausente para o relatorio: {names}. Rode 'make test'.", file=sys.stderr)
+        print(f"Missing input for the report: {names}. Run 'make coverage-gate' and 'make duplication'.", file=sys.stderr)
         return 1
 
     coverage_percent = read_coverage_percent(coverage_xml)
@@ -99,7 +99,7 @@ def main(
 
     print(
         f"{output_path.name}: coverage {coverage_percent:.2f}% | "
-        f"duplicado {duplication_percent:.2f}%"
+        f"duplication {duplication_percent:.2f}%"
     )
     return 0
 

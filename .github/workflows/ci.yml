@@ -89,7 +89,7 @@ jobs:
             poetry run python scripts/quality_report.py --markdown-out .quality/pr-comment.md
             cat .quality/pr-comment.md >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'coverage.xml ou relatorio de duplicacao ausente; relatorio nao gerado.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'coverage.xml or duplication report missing; quality report not generated.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Comment quality report on PR

@@ -206,7 +206,7 @@ await consumer.start()
 await consumer.stop()
 ```
 
-Messages that fail to deserialize as JSON are nack'd and discarded. Unhandled exceptions in the callback trigger a nack (no requeue).
+Messages whose body is not JSON are never acked and dropped silently: they go to the dead-letter queue when `dead_letter=True`, otherwise they are rejected without requeue and logged. A handler that raises is retried with exponential backoff and does not stop the consumer; once the attempts are exhausted the message is dead-lettered or rejected without requeue.
 
 ### Instrumentation
 
@@ -310,7 +310,7 @@ Pass `meter=` to the instrumentation if you keep your own provider instead of th
 
 ### Reliability
 
-Consumers retry failed handlers, dead-letter exhausted messages when `dead_letter=True`, and keep running after a handler error. Publishing waits for broker confirmation and raises `PublishError` subclasses for unroutable, unconfirmed and timed-out publishes. Deadlines, prefetch and retry are configurable through `RABBITMQ_*` variables. See [docs/robustez-de-consumo-e-publicacao.md](docs/robustez-de-consumo-e-publicacao.md), including how to migrate durable queues to a dead-letter exchange.
+Consumers retry failed handlers, dead-letter exhausted messages when `dead_letter=True`, and keep running after a handler error. Publishing waits for broker confirmation and raises `PublishError` subclasses for unroutable, unconfirmed and timed-out publishes. Deadlines, prefetch and retry are configurable through `RABBITMQ_*` variables. See [docs/consumer-and-publisher-robustness.md](docs/consumer-and-publisher-robustness.md), including how to migrate durable queues to a dead-letter exchange.
 
 ### Low-level topology management
 
