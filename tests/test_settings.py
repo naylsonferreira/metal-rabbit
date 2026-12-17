@@ -26,14 +26,13 @@ def test_get_url_builds_amqp_url():
         RABBITMQ_PASSWORD="secret",
         RABBITMQ_VHOST="jobs",
         RABBITMQ_HEARTBEAT=600,
-        RABBITMQ_BLOCKED_CONNECTION_TIMEOUT=300,
     )
     url = settings.get_url()
     assert url is not None
     base, _, query = url.partition("?")
     assert base == "amqp://guest:secret@rabbit.local:5678/jobs"
     assert "heartbeat=600" in query
-    assert "blocked_connection_timeout=300" in query
+    assert "blocked_connection_timeout" not in query
 
 
 def test_get_url_prepends_slash_to_vhost():
@@ -61,15 +60,14 @@ def test_get_url_default_vhost():
     assert base == "amqp://guest:guest@localhost:5672/"
 
 
-def test_get_url_includes_heartbeat_and_timeout():
+def test_get_url_when_heartbeat_is_set_then_includes_it_without_blocked_timeout():
     settings = _settings(
         RABBITMQ_HOST="localhost",
         RABBITMQ_USER="guest",
         RABBITMQ_PASSWORD="guest",
         RABBITMQ_HEARTBEAT=120,
-        RABBITMQ_BLOCKED_CONNECTION_TIMEOUT=60,
     )
     url = settings.get_url()
     assert url is not None
     assert "heartbeat=120" in url
-    assert "blocked_connection_timeout=60" in url
+    assert "blocked_connection_timeout" not in url

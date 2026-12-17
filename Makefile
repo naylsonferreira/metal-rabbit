@@ -1,4 +1,4 @@
-.PHONY: help install dev test test-cov test-e2e lint format fix build publish clean verify
+.PHONY: help install dev test test-cov test-e2e lint format fix build publish clean verify coverage-gate duplication quality
 
 help:
 	@echo "Metal-Rabbit - Available Commands:"
@@ -8,6 +8,9 @@ help:
 	@echo "  make test          - Run tests with pytest"
 	@echo "  make test-cov      - Run tests with coverage report"
 	@echo "  make test-e2e      - Run e2e tests (requires RabbitMQ via docker-compose)"
+	@echo "  make coverage-gate - Run unit tests and fail under 98% coverage"
+	@echo "  make duplication   - Report duplicated code with symilar (report only)"
+	@echo "  make quality       - Write the coverage and duplication report"
 	@echo "  make lint          - Run linting with ruff"
 	@echo "  make format        - Format code with black and isort"
 	@echo "  make fix           - Fix linting errors automatically"
@@ -32,6 +35,17 @@ test-cov:
 test-e2e:
 	RABBITMQ_HOST=localhost RABBITMQ_USER=guest RABBITMQ_PASSWORD=guest \
 		poetry run pytest -v tests/e2e/ -m e2e
+
+coverage-gate:
+	@poetry run pytest -q -m "not e2e" --cov-report=xml:coverage.xml --cov-fail-under=98
+
+duplication:
+	@mkdir -p .quality
+	@poetry run symilar --ignore-imports $$(find src -name '*.py' | sort) > .quality/symilar.txt
+	@grep '^TOTAL' .quality/symilar.txt
+
+quality: duplication
+	@poetry run python scripts/quality_report.py
 
 lint:
 	@poetry run hard-lint-py lint src
