@@ -45,6 +45,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     name: Test
+    permissions:
+      contents: read
+      pull-requests: write
 
     steps:
       - uses: actions/checkout@v4
@@ -72,8 +75,40 @@ jobs:
       - name: Install dependencies
         run: poetry install --with dev
 
-      - name: Run tests
-        run: poetry run pytest -v tests/ -m "not e2e" --cov-report=xml
+      - name: Run tests with coverage gate (>= 98% over src, unit only, no e2e)
+        run: make coverage-gate
+
+      - name: Duplicated code (symilar, report only)
+        if: always()
+        run: make duplication
+
+      - name: Quality report (coverage and duplication)
+        if: always()
+        run: |
+          if [ -f coverage.xml ] && [ -f .quality/symilar.txt ]; then
+            poetry run python scripts/quality_report.py --markdown-out .quality/pr-comment.md
+            cat .quality/pr-comment.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'coverage.xml ou relatorio de duplicacao ausente; relatorio nao gerado.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Comment quality report on PR
+        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ ! -f .quality/pr-comment.md ]; then
+            exit 0
+          fi
+          COMMENT_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.body | contains("<!-- quality-report -->")) | .id' | head -n 1)
+          if [ -n "$COMMENT_ID" ]; then
+            gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -F body=@.quality/pr-comment.md >/dev/null
+          else
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F body=@.quality/pr-comment.md >/dev/null
+          fi
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4
@@ -90,6 +125,7 @@ jobs:
         image: rabbitmq:4-management
         ports:
           - 5672:5672
+          - 15672:15672
         env:
           RABBITMQ_DEFAULT_USER: guest
           RABBITMQ_DEFAULT_PASS: guest

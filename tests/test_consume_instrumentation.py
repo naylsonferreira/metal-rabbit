@@ -18,12 +18,9 @@ CONFIG = MetalRabbitConfig(
 
 
 def _make_message(body: bytes) -> AsyncMock:
-    process_ctx = MagicMock()
-    process_ctx.__aenter__ = AsyncMock(return_value=None)
-    process_ctx.__aexit__ = AsyncMock(return_value=False)
     message = AsyncMock()
     message.body = body
-    message.process = MagicMock(return_value=process_ctx)
+    message.processed = False
     return message
 
 
@@ -94,7 +91,9 @@ async def test_instrumentation_sees_the_queue_and_the_task_name(consuming_client
 
         def consuming(self, payload, *, queue, task):
             calls.append((queue, task))
-            return CorrelationInstrumentation().consuming(payload, queue=queue, task=task)
+            return CorrelationInstrumentation().consuming(
+                payload, queue=queue, task=task
+            )
 
     client = consuming_client([_make_message(b"{}")], instrumentation=_Recording())
 
@@ -102,7 +101,9 @@ async def test_instrumentation_sees_the_queue_and_the_task_name(consuming_client
         return None
 
     with patch.object(client, "ensure_direct_topology", AsyncMock()):
-        await client.consume(config=CONFIG, on_message_callback=handler, name="project-consumer")
+        await client.consume(
+            config=CONFIG, on_message_callback=handler, name="project-consumer"
+        )
 
     assert calls == [("projects_execute", "project-consumer")]
 
@@ -117,11 +118,9 @@ async def test_a_failing_handler_still_clears_the_context(consuming_client):
     async def handler(message, payload):
         raise RuntimeError("quebrou")
 
-    with (
-        patch.object(client, "ensure_direct_topology", AsyncMock()),
-        pytest.raises(RuntimeError),
-    ):
-        await client.consume(config=CONFIG, on_message_callback=handler)
+    config = CONFIG.model_copy(update={"retry_max_attempts": 1})
+    with patch.object(client, "ensure_direct_topology", AsyncMock()):
+        await client.consume(config=config, on_message_callback=handler)
 
     assert correlation.get_correlation_id() == correlation.NO_CORRELATION_ID
 

@@ -36,9 +36,15 @@ Settings are loaded from environment variables (or a `.env` file via pydantic-se
 | `RABBITMQ_PASSWORD` | — | Password (required) |
 | `RABBITMQ_VHOST` | `/` | Virtual host |
 | `RABBITMQ_HEARTBEAT` | `600` | Heartbeat interval in seconds |
-| `RABBITMQ_BLOCKED_CONNECTION_TIMEOUT` | `300` | Blocked connection timeout in seconds |
 | `RABBITMQ_CHANNEL_POOL_SIZE` | `10` | Max channels in the pool |
 | `RABBITMQ_POOL_ACQUIRE_TIMEOUT` | `5` | Seconds to wait for a free channel |
+| `RABBITMQ_PUBLISH_TIMEOUT` | `10` | Seconds a publish may take before `PublishTimeout` |
+| `RABBITMQ_PING_TIMEOUT` | `5` | Seconds `ping()` may take |
+| `RABBITMQ_SHUTDOWN_TIMEOUT` | `30` | Seconds `close()` waits for an in-flight message before requeueing it |
+| `RABBITMQ_PREFETCH_COUNT` | `1` | Default consumer prefetch |
+| `RABBITMQ_RETRY_MAX_ATTEMPTS` | `5` | Handler attempts per message |
+| `RABBITMQ_RETRY_BASE_DELAY` | `0.5` | Seconds before the second attempt, doubling each time |
+| `RABBITMQ_RETRY_MAX_DELAY` | `8` | Cap of the delay between attempts |
 
 `.env` example:
 
@@ -301,6 +307,10 @@ MeterProvider(resource=resource, views=[duration_view()], metric_readers=[reader
 ```
 
 Pass `meter=` to the instrumentation if you keep your own provider instead of the global one.
+
+### Reliability
+
+Consumers retry failed handlers, dead-letter exhausted messages when `dead_letter=True`, and keep running after a handler error. Publishing waits for broker confirmation and raises `PublishError` subclasses for unroutable, unconfirmed and timed-out publishes. Deadlines, prefetch and retry are configurable through `RABBITMQ_*` variables. See [docs/robustez-de-consumo-e-publicacao.md](docs/robustez-de-consumo-e-publicacao.md), including how to migrate durable queues to a dead-letter exchange.
 
 ### Low-level topology management
 

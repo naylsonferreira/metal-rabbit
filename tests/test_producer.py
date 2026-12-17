@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
+from pamqp.commands import Basic
 
 from metal_rabbit import correlation
 from metal_rabbit.client import MetalRabbitClient
@@ -25,6 +26,7 @@ class _FakeExchange:
 
     async def publish(self, message, routing_key, mandatory=False):
         self.published.append((message, routing_key, mandatory))
+        return Basic.Ack()
 
 
 class _FakeChannel:
@@ -129,4 +131,6 @@ async def test_declares_the_topology_before_publishing(exchange):
 
 
 def test_the_client_defaults_to_no_instrumentation():
-    assert isinstance(MetalRabbitClient(url=_TEST_URL).instrumentation, NullInstrumentation)
+    assert isinstance(
+        MetalRabbitClient(url=_TEST_URL).instrumentation, NullInstrumentation
+    )
