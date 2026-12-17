@@ -1,6 +1,35 @@
 # CHANGELOG
 
 
+## v0.5.0 (2026-12-17)
+
+### Build System
+
+* build(deps): mover hard-lint-py para dependencias de dev (S8-20)
+
+A lib nao usa hard-lint-py em runtime; manter na imagem final so inchava o runtime da api e do worker. Testes (79) e lint seguem verdes com o grupo dev.
+
+Co-authored-by: OpenBot <335604065+openbotgit[bot]@users.noreply.github.com> ([`da7875a`](https://github.com/naylsonferreira/metal-rabbit/commit/da7875a52e59602d35fab9cb166d89e7b9029362))
+
+### Continuous Integration
+
+* ci: let semantic release push to the protected main with a repository token (#17)
+
+Use a fine-grained RELEASE_TOKEN secret for the release job and skip already uploaded files in the tag-triggered publish job. ([`bc77986`](https://github.com/naylsonferreira/metal-rabbit/commit/bc77986d42ea6c0b1b311c267288e139188f1579))
+
+### Features
+
+* feat: harden consumption, publishing and pool handling (#16)
+
+Keep consumers alive on handler errors, requeue in-flight messages on close, add opt-in dead-letter queues with configurable retry, publish confirmation and deadlines, configurable prefetch and ack mode, escaped connection URL credentials, a 98% coverage gate, a duplication report and a quality comment on pull requests. Dependencies updated. ([`b532bb8`](https://github.com/naylsonferreira/metal-rabbit/commit/b532bb8ea8c2a055177aac69afab558a7f5034b4))
+
+### Unknown
+
+* Merge pull request #15 from naylsonferreira/task/s8-20-lint-fora-do-runtime
+
+build(deps): mover hard-lint-py para dependencias de dev (S8-20) ([`c9a6e1f`](https://github.com/naylsonferreira/metal-rabbit/commit/c9a6e1f2ad45a7c7c8001e3181f0e073608590e8))
+
+
 ## v0.4.0 (2026-07-31)
 
 ### Features
