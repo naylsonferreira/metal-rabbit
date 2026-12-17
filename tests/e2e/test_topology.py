@@ -1,3 +1,4 @@
+import os
 from urllib.parse import quote
 
 import httpx
@@ -78,7 +79,7 @@ def reserved_credentials(unique) -> dict[str, str]:
 def management(broker_settings):
     assert broker_settings.RABBITMQ_PASSWORD is not None
     client = httpx.Client(
-        base_url=f"http://{broker_settings.RABBITMQ_HOST}:15672/api",
+        base_url=f"http://{broker_settings.RABBITMQ_HOST}:{os.environ.get('RABBITMQ_MANAGEMENT_PORT', '15672')}/api",
         auth=(
             broker_settings.RABBITMQ_USER or "",
             broker_settings.RABBITMQ_PASSWORD.get_secret_value(),
