@@ -1,6 +1,16 @@
 # CHANGELOG
 
 
+## v0.6.0 (2026-12-18)
+
+### Features
+
+* feat: propagate trace context through the queue and expose pool metrics (#18)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_015WrNKJUJ19BZY2eq1LU82A ([`81cdd11`](https://github.com/naylsonferreira/metal-rabbit/commit/81cdd11f0129a61b0509eeda5007e240458af1bd))
+
+
 ## v0.5.0 (2026-12-17)
 
 ### Build System
