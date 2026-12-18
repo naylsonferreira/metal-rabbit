@@ -10,6 +10,10 @@ Runtime and optional dependency ranges were widened and tested against a real Ra
 | `loguru` | `>=0.7.0,<0.9.0` | 0.7.3, 0.8.0 |
 | `fastapi` (optional extra) | `>=0.115.12,<1.0.0` | 0.115.14, 0.168.1 (with Starlette 1.10.0) |
 
+## OpenTelemetry (optional `[otel]` extra)
+
+`TracingInstrumentation`, `MetricsInstrumentation` and `PoolMetrics` import `opentelemetry` lazily, so the core install does not need it. The `[otel]` extra is `opentelemetry-api` and `opentelemetry-sdk` (`>=1.20.0`). The tests run against the SDK in the dev group; `opentelemetry-instrumentation-aio-pika` is not a dependency.
+
 ## Development tooling
 
 - `ruff` is held below 0.16 (`>=0.15,<0.16`). From 0.16 on, the strict lint profile reports new findings on existing code: blind-exception catches that already log the error, `datetime.UTC` alias, quoted annotations, redundant default type arguments and import ordering. Raising the cap requires fixing or deciding on those findings first.

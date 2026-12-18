@@ -13,8 +13,14 @@ BROKER_URL = "amqp://guest:guest@localhost:5672/%2F"
 
 
 class FakeMessage:
-    def __init__(self, body: bytes, content_type: str = "application/json"):
+    def __init__(
+        self,
+        body: bytes,
+        content_type: str = "application/json",
+        headers: dict | None = None,
+    ):
         self.body = body
+        self.headers = headers or {}
         self.content_type = content_type
         self.processed = False
         self.ack = AsyncMock(side_effect=self.settle)

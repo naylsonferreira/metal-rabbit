@@ -216,8 +216,9 @@ waiting. Without it that metric is `NaN`, and a dashboard cannot tell a queue th
 busy from one that stopped being drained.
 
 Anything beyond the timestamp is **opt-in**. The client takes an `instrumentation` object,
-applied in the two places worth wrapping: outgoing payloads (`annotate`) and the execution of
-a consumer handler (`consuming`). Passing nothing keeps the library exactly as quiet as before.
+applied in the places worth wrapping: outgoing payloads and headers (`annotate`,
+`inject_headers`) and the execution of a consumer handler (`consuming`, which also receives the
+AMQP headers of the message). Passing nothing keeps the library exactly as quiet as before.
 
 ```python
 from metal_rabbit.client import MetalRabbitClient
@@ -226,10 +227,12 @@ from metal_rabbit.instrumentation import (
     MetricsInstrumentation,  # needs the [otel] extra
     compose,
 )
+from metal_rabbit.tracing import TracingInstrumentation  # needs the [otel] extra
 
 client = MetalRabbitClient(
     instrumentation=compose(
         CorrelationInstrumentation(),
+        TracingInstrumentation(),
         MetricsInstrumentation(),
     )
 )
@@ -239,21 +242,57 @@ client = MetalRabbitClient(
 |---|---|---|
 | `NullInstrumentation` | nothing; the default | — |
 | `CorrelationInstrumentation` | injects the correlation id into published payloads, binds it from consumed ones | — |
+| `TracingInstrumentation` | injects `traceparent` into published headers; on consume, extracts it and runs the handler inside a consumer span | `metal-rabbit[otel]` |
 | `MetricsInstrumentation` | counts handled messages by outcome and records the handler's duration | `metal-rabbit[otel]` |
 | `CompositeInstrumentation` / `compose(...)` | runs several in order | — |
 
-Write your own by matching the `Instrumentation` protocol — two methods, no base class to
-inherit:
+Write your own by matching the `Instrumentation` protocol — no base class to inherit:
 
 ```python
 class TenantInstrumentation:
     def annotate(self, payload, *, queue):
         return payload
 
+    def inject_headers(self, headers, *, queue):
+        headers["x-tenant"] = current_tenant()
+
     @asynccontextmanager
-    async def consuming(self, payload, *, queue, task):
+    async def consuming(self, payload, *, queue, task, headers=None):
         yield
 ```
+
+`inject_headers` is optional. `consuming` receives `headers` only if its signature declares a
+`headers` parameter (or `**kwargs`); an implementation written as
+`consuming(self, payload, *, queue, task)` keeps working unchanged.
+
+#### Tracing
+
+`TracingInstrumentation` links a trace across the queue: the publisher injects the W3C
+`traceparent` into the AMQP headers, and the consumer extracts it and runs the handler inside a
+`CONSUMER` span (`<queue> process`) that is the current span, so anything the handler does
+(HTTP calls, queries) lands in the same trace. The span carries `messaging.system`,
+`messaging.destination.name`, `task` and, when bound, `correlation_id`. It needs only
+`opentelemetry-api` (the `[otel]` extra); without a configured SDK it is a no-op. See
+[docs/tracing-and-pool-metrics.md](docs/tracing-and-pool-metrics.md) for how it relates to
+`opentelemetry-instrumentation-aio-pika`.
+
+`MetalRabbitProducer.publish` and `MetalRabbitClient.publish` both inject the headers.
+Messages built by hand with `build_message` carry headers only if you pass `headers=`.
+
+#### Channel pool metrics
+
+```python
+from metal_rabbit.pool_metrics import PoolMetrics, wait_view
+
+client = MetalRabbitClient(pool_metrics=PoolMetrics())
+MeterProvider(resource=resource, views=[duration_view(), wait_view()], metric_readers=[reader])
+```
+
+| Instrument | Type | Attributes |
+|---|---|---|
+| `messaging.rabbitmq.channel.pool.count` | observable gauge | `state`: `used` or `free` |
+| `messaging.rabbitmq.channel.pool.max` | observable gauge | none |
+| `messaging.rabbitmq.channel.pool.wait_time` | histogram, seconds | `outcome`: `ok`, `timeout` or `error` |
 
 #### Correlation id
 

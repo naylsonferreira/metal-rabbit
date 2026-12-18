@@ -1,16 +1,13 @@
 import asyncio
 import json
+import time
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
 import aio_pika
-from aio_pika.abc import (
-    AbstractChannel,
-    AbstractIncomingMessage,
-    AbstractRobustConnection,
-)
+from aio_pika.abc import AbstractChannel, AbstractIncomingMessage, AbstractRobustConnection
 from aio_pika.pool import Pool
 from aiormq.exceptions import DeliveryError
 from loguru import logger
@@ -18,7 +15,13 @@ from pamqp.commands import Basic
 
 from metal_rabbit.config import AckMode, MetalRabbitConfig
 from metal_rabbit.errors import PublishNotConfirmed, PublishTimeout, UnroutableMessage
-from metal_rabbit.instrumentation import Instrumentation, NullInstrumentation
+from metal_rabbit.instrumentation import (
+    Instrumentation,
+    NullInstrumentation,
+    consuming_context,
+    inject_publish_headers,
+)
+from metal_rabbit.pool_metrics import PoolMetrics, PoolSnapshot
 from metal_rabbit.settings import MetalRabbitSettings
 
 
@@ -28,6 +31,7 @@ class MetalRabbitClient:
         settings: MetalRabbitSettings | None = None,
         url: str | None = None,
         instrumentation: Instrumentation | None = None,
+        pool_metrics: PoolMetrics | None = None,
     ):
         resolved = settings or MetalRabbitSettings()
 
@@ -41,6 +45,8 @@ class MetalRabbitClient:
             )
 
         self._settings = resolved
+        self._pool_metrics = pool_metrics
+        self._channels_in_use = 0
         self._channel_pool_size = resolved.RABBITMQ_CHANNEL_POOL_SIZE
         self._pool_acquire_timeout = resolved.RABBITMQ_POOL_ACQUIRE_TIMEOUT
         self._publish_timeout = resolved.RABBITMQ_PUBLISH_TIMEOUT
@@ -54,6 +60,12 @@ class MetalRabbitClient:
         self._declared_topologies: set[tuple[Any, ...]] = set()
         self._consumer_registry: list[tuple[MetalRabbitConfig, Callable, str]] = []
         self._active_tasks: list[asyncio.Task] = []
+
+        if pool_metrics is not None:
+            pool_metrics.attach(self.pool_snapshot)
+
+    def pool_snapshot(self) -> PoolSnapshot:
+        return PoolSnapshot(size=self._channel_pool_size, in_use=self._channels_in_use)
 
     async def _ensure_started(self) -> None:
         if self._connection is not None:
@@ -73,11 +85,32 @@ class MetalRabbitClient:
         await self._ensure_started()
         assert self._channel_pool is not None
         async with AsyncExitStack() as stack:
+            channel = await self._acquire_channel(stack)
+            self._channels_in_use += 1
+            try:
+                yield channel
+            finally:
+                self._channels_in_use -= 1
+
+    async def _acquire_channel(self, stack: AsyncExitStack) -> AbstractChannel:
+        assert self._channel_pool is not None
+        started_at = time.perf_counter()
+        outcome = "ok"
+        try:
             async with asyncio.timeout(self._pool_acquire_timeout):
                 channel = await stack.enter_async_context(self._channel_pool.acquire())
                 if channel.is_closed:
                     await channel.reopen()
-            yield channel
+                return channel
+        except TimeoutError:
+            outcome = "timeout"
+            raise
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            if self._pool_metrics is not None:
+                self._pool_metrics.record_wait(time.perf_counter() - started_at, outcome=outcome)
 
     @asynccontextmanager
     async def publishing(self, destination: str) -> AsyncGenerator[AbstractChannel, None]:
@@ -268,8 +301,7 @@ class MetalRabbitClient:
         durable: bool = True,
         persistent: bool = True,
     ) -> None:
-        message = self.instrumentation.annotate(message, queue=queue_name)
-        aio_message = self.build_message(message, persistent=persistent)
+        aio_message = self.instrumented_message(message, queue_name, persistent=persistent)
 
         async with self.publishing(queue_name) as channel:
             if exchange == "":
@@ -283,6 +315,18 @@ class MetalRabbitClient:
                 routing_key=routing_key or queue_name,
                 destination=queue_name,
             )
+
+    def instrumented_message(
+        self,
+        message: dict[str, Any] | list[Any] | str | bytes,
+        queue_name: str,
+        *,
+        persistent: bool = True,
+    ) -> aio_pika.Message:
+        annotated = self.instrumentation.annotate(message, queue=queue_name)
+        headers: dict[str, Any] = {}
+        inject_publish_headers(self.instrumentation, headers, queue=queue_name)
+        return self.build_message(annotated, persistent=persistent, headers=headers)
 
     async def consume(
         self,
@@ -386,10 +430,12 @@ class MetalRabbitClient:
         failure: Exception | None = None
         for attempt in range(1, max_attempts + 1):
             try:
-                async with self.instrumentation.consuming(
+                async with consuming_context(
+                    self.instrumentation,
                     payload,
                     queue=config.queue_name,
                     task=name,
+                    headers=message.headers,
                 ):
                     await on_message_callback(message, payload)
             except Exception as error:
@@ -501,6 +547,7 @@ class MetalRabbitClient:
         message: dict[str, Any] | list[Any] | str | bytes,
         *,
         persistent: bool = True,
+        headers: dict[str, Any] | None = None,
     ) -> aio_pika.Message:
         body, content_type = self._serialize_message(message)
         delivery_mode = (
@@ -511,6 +558,7 @@ class MetalRabbitClient:
             content_type=content_type,
             delivery_mode=delivery_mode,
             timestamp=datetime.now(timezone.utc),
+            headers=headers or None,
         )
 
     @staticmethod
