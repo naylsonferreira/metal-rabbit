@@ -1,6 +1,8 @@
+import inspect
 import time
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from functools import lru_cache
 from typing import Any, Protocol, runtime_checkable
 
 from metal_rabbit.correlation import bind_from_payload, inject_into_payload, reset_correlation_id
@@ -13,8 +15,42 @@ class Instrumentation(Protocol):
     def annotate(self, payload: Any, *, queue: str) -> Any: ...
 
     def consuming(
-        self, payload: Any, *, queue: str, task: str
+        self,
+        payload: Any,
+        *,
+        queue: str,
+        task: str,
+        headers: Mapping[str, Any] | None = None,
     ) -> AbstractAsyncContextManager[None]: ...
+
+
+@lru_cache(maxsize=128)
+def accepts_headers(consuming: Callable[..., Any]) -> bool:
+    parameters = inspect.signature(consuming).parameters
+    return "headers" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+    )
+
+
+def consuming_context(
+    instrumentation: Instrumentation,
+    payload: Any,
+    *,
+    queue: str,
+    task: str,
+    headers: Mapping[str, Any] | None,
+) -> AbstractAsyncContextManager[None]:
+    if accepts_headers(type(instrumentation).consuming):
+        return instrumentation.consuming(payload, queue=queue, task=task, headers=headers)
+    return instrumentation.consuming(payload, queue=queue, task=task)
+
+
+def inject_publish_headers(
+    instrumentation: Instrumentation, headers: dict[str, Any], *, queue: str
+) -> None:
+    inject = getattr(instrumentation, "inject_headers", None)
+    if inject is not None:
+        inject(headers, queue=queue)
 
 
 class NullInstrumentation:
@@ -22,7 +58,14 @@ class NullInstrumentation:
         return payload
 
     @asynccontextmanager
-    async def consuming(self, payload: Any, *, queue: str, task: str) -> AsyncIterator[None]:
+    async def consuming(
+        self,
+        payload: Any,
+        *,
+        queue: str,
+        task: str,
+        headers: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[None]:
         yield
 
 
@@ -31,7 +74,14 @@ class CorrelationInstrumentation:
         return inject_into_payload(payload)
 
     @asynccontextmanager
-    async def consuming(self, payload: Any, *, queue: str, task: str) -> AsyncIterator[None]:
+    async def consuming(
+        self,
+        payload: Any,
+        *,
+        queue: str,
+        task: str,
+        headers: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[None]:
         bind_from_payload(payload)
         try:
             yield
@@ -61,7 +111,14 @@ class MetricsInstrumentation:
         return payload
 
     @asynccontextmanager
-    async def consuming(self, payload: Any, *, queue: str, task: str) -> AsyncIterator[None]:
+    async def consuming(
+        self,
+        payload: Any,
+        *,
+        queue: str,
+        task: str,
+        headers: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[None]:
         attributes = {"messaging.destination.name": queue, "task": task}
         started_at = time.perf_counter()
         outcome = "error"
@@ -83,12 +140,29 @@ class CompositeInstrumentation:
             payload = instrumentation.annotate(payload, queue=queue)
         return payload
 
+    def inject_headers(self, headers: dict[str, Any], *, queue: str) -> None:
+        for instrumentation in self._instrumentations:
+            inject_publish_headers(instrumentation, headers, queue=queue)
+
     @asynccontextmanager
-    async def consuming(self, payload: Any, *, queue: str, task: str) -> AsyncIterator[None]:
+    async def consuming(
+        self,
+        payload: Any,
+        *,
+        queue: str,
+        task: str,
+        headers: Mapping[str, Any] | None = None,
+    ) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             for instrumentation in self._instrumentations:
                 await stack.enter_async_context(
-                    instrumentation.consuming(payload, queue=queue, task=task)
+                    consuming_context(
+                        instrumentation,
+                        payload,
+                        queue=queue,
+                        task=task,
+                        headers=headers,
+                    )
                 )
             yield
 

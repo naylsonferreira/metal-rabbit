@@ -15,8 +15,9 @@ class MetalRabbitProducer:
         await self.client.ensure_direct_topology(self.config)
 
     async def publish(self, message: dict[str, Any] | list[Any] | str | bytes) -> None:
-        message = self.client.instrumentation.annotate(message, queue=self.config.queue_name)
-        aio_message = self.client.build_message(message, persistent=self.config.persistent)
+        aio_message = self.client.instrumented_message(
+            message, self.config.queue_name, persistent=self.config.persistent
+        )
 
         async with self.client.publishing(self.config.queue_name) as channel:
             await self.client.ensure_direct_topology(self.config, channel=channel)
